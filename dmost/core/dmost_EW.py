@@ -400,7 +400,13 @@ def calc_all_EW(data_dir, slits, mask, arg, pdf, rng):
         slits['cat_ew_flag'][arg]     = result['ew_flag']
         slits['cat_f_acc'][arg]       = result['facc']
         slits['cat_converge'][arg]    = result['convg']
-        slits['cat_good'][arg]        = 1 if (result['convg'] > 0) and (0.2 < result['facc'] < 0.8) else 0
+        # cat_good is keyed on facc alone -- the convg>0 requirement (all
+        # emcee dims must show >=100x their autocorrelation time within
+        # max_n iterations) is structurally unreachable at the current
+        # max_n=3000 budget (typical tau~110-135 needs ~13500 iterations),
+        # so it was 0 for every slit in the database regardless of fit
+        # quality. cat_converge is still stored for reference.
+        slits['cat_good'][arg]        = 1 if (0.2 < result['facc'] < 0.8) else 0
 
         # FLAG EW DISASTERS
         if (CaT_chi2 > 50) & (slits['collate1d_SN'][arg] < 200):
