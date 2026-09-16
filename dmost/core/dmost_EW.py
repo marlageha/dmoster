@@ -362,7 +362,24 @@ def calc_all_EW(data_dir, slits, mask, arg, pdf, rng):
     flux = jflux[wave_lims]
     ivar = jivar[wave_lims]
 
-    redshift = slits['dmost_v'][arg] / 299792.
+    # collate1d_flex is calibrated in the TOPOCENTRIC (observatory) frame --
+    # no heliocentric correction is applied anywhere in the flexure/coaddition
+    # path. dmost_v is HELIOCENTRIC (v_topo + vhelio, added in dmost_emcee.py),
+    # so de-redshifting this topocentric spectrum with dmost_v alone leaves a
+    # residual vhelio-sized miscentering. Subtract vhelio back out to recover
+    # the topocentric velocity actually imprinted on this spectrum. Verified
+    # empirically (2026-09-16): an independent single-Gaussian EW2 centroid
+    # fit on the un-shifted spectrum tracks (dmost_v - vhelio) at slope~-1
+    # vs vhelio, not dmost_v alone (research_log_2026-09-16.html).
+    emcee_w_arr = np.array(slits['emcee_w'][arg])
+    valid_w = emcee_w_arr != -999.
+    vhelio_per_exp = np.array(mask['vhelio'])
+    if np.any(valid_w) and len(vhelio_per_exp) == len(valid_w):
+        vhelio_avg = np.mean(vhelio_per_exp[valid_w])
+    else:
+        vhelio_avg = np.mean(vhelio_per_exp)
+
+    redshift = (slits['dmost_v'][arg] - vhelio_avg) / 299792.
     wave     = wvl / (1.0+redshift)
 
     wlims = (wvl > 8100) & (wvl < 8700)
