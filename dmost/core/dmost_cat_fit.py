@@ -109,6 +109,28 @@ DG3_HARDCAP_STAGE2 = 2.0        # 2026-08-27: EW3's own Lorentzian-width
                                  # a ratio floor can't distinguish from a
                                  # genuinely degenerate narrow fit.
 
+# 2026-09-16: rms_arc-gated window widening for slits that trigger Stage 2
+# (including the new missing-coverage escalation below). rms_arc (the
+# per-slit arc-lamp wavelength-calibration RMS) correlates strongly with
+# an independent single-line velocity check (r~0.4-0.5, vs. ~0 for Teff/
+# HB/magnitude) -- a poorly-calibrated wavelength solution can put the
+# true line center outside Stage 2's default +/-3.5A (~123 km/s) prior,
+# visibly pinning the fit at that boundary (confirmed directly on 2
+# flagged slits: LIN1_4/71064, 7089m2/Stet-M2-S317). See
+# research_log_2026-09-16.html.
+RMS_ARC_WIDE_THRESHOLD = 0.125   # AA
+WIDE_CENTER_MARGIN_KMS = 200.    # km/s
+WIDE_CENTER_MARGIN = g.CENTER * WIDE_CENTER_MARGIN_KMS / 299792.458
+
+
+def stage2_center_margin(rms_arc):
+    '''CENTER_MARGIN_STAGE2 by default; widened to WIDE_CENTER_MARGIN
+    (200 km/s) when rms_arc indicates a poorly-calibrated wavelength
+    solution. rms_arc=None (not available) keeps the default.'''
+    if rms_arc is not None and rms_arc > RMS_ARC_WIDE_THRESHOLD:
+        return WIDE_CENTER_MARGIN
+    return CENTER_MARGIN_STAGE2
+
 
 def msig_envelope(sn):
     return dcc.curve_form(sn, MSIG_ENVELOPE_FLOOR, MSIG_ENVELOPE_B)
@@ -156,10 +178,10 @@ def CaT_GL_gvary_decoupled_freecenters(x, p1, p2, p3, dg1, dg3, ds1, p4, p5, p6,
     return 1.0 * (1. - gauss - lorentz)
 
 
-def lnprior_stage2(theta):
+def lnprior_stage2(theta, center_margin):
     p1, p2, p3, dg1, dg3, ds1, p4, p5, p6, p7, p8, p9, d1, d3 = theta
 
-    if (p1 < g.CENTER-CENTER_MARGIN_STAGE2) | (p1 > g.CENTER+CENTER_MARGIN_STAGE2):
+    if (p1 < g.CENTER-center_margin) | (p1 > g.CENTER+center_margin):
         return -np.inf
     if (d1 < -D1_MARGIN_STAGE2) | (d1 > D1_MARGIN_STAGE2) | (d3 < -D3_MARGIN_STAGE2) | (d3 > D3_MARGIN_STAGE2):
         return -np.inf
@@ -211,21 +233,40 @@ def lnlike_stage2(theta, wvl, spec, ivar, mw):
     return -0.5*np.sum((spec[mw]-model)**2 * ivar[mw])
 
 
-def lnprob_stage2(theta, wvl, spec, ivar, mw):
-    lp = lnprior_stage2(theta)
+def lnprob_stage2(theta, wvl, spec, ivar, mw, center_margin):
+    lp = lnprior_stage2(theta, center_margin)
     if not np.isfinite(lp):
         return -np.inf
     return lp + lnlike_stage2(theta, wvl, spec, ivar, mw)
 
 
-def fit_stage2(nwave, nspec, nivar, mw1, mw23, max_n=3000):
+def fit_stage2(nwave, nspec, nivar, mw1, mw23, max_n=3000, center_margin=None,
+               missing1=False, missing3=False):
     '''Seeded exactly the way Stage 2 has always been seeded: straight
     from a fresh Stage 1 fit at Stage 2's own (wider) center margin,
     d1=d3=0 -- no curve_fit, no separate MAP call. Reported theta/curve/
     chi2 come from the single highest-log-probability chain sample, same
-    reasoning as Stage 1 (dmost_cat_model.py module docstring).'''
+    reasoning as Stage 1 (dmost_cat_model.py module docstring).
+
+    center_margin overrides the module default CENTER_MARGIN_STAGE2 when
+    given (2026-09-16, rms_arc-gated window widening) -- threaded
+    explicitly through emcee's args rather than via module-global
+    mutation, so it's safe under the multiprocessing.Pool workers this
+    pipeline runs under.
+
+    missing1/missing3 (2026-09-16, missing-coverage Stage 2 escalation):
+    when a line has no usable data, its own depth chain from the full
+    free-center fit is meaningless (unconstrained by data, only weakly
+    regularized by the joint prior) -- so its EW is overridden here with
+    the SAME analytic substitution formula fit_decoupled_stage_missing
+    uses (flat EW-ratio prior conditioned on the fitted EW2 posterior,
+    drawn per-sample so the scatter term propagates correctly into cat's
+    percentile error), rather than trusting the fitted value. The OTHER
+    (real, present) line(s) still get genuine free-center benefit from
+    this fit -- that's the whole point of allowing the escalation.'''
+    margin = center_margin if center_margin is not None else CENTER_MARGIN_STAGE2
     mw = mw1 | mw23
-    result1w = g.fit_decoupled_stage(nwave, nspec, nivar, mw1, mw23, center_margin=CENTER_MARGIN_STAGE2)
+    result1w = g.fit_decoupled_stage(nwave, nspec, nivar, mw1, mw23, center_margin=margin)
     theta1w = result1w['theta13']   # p0,p1,p2,p3,dg1,dg3,p4..p9,ds1
     seed = np.array([theta1w[1], theta1w[2], theta1w[3], theta1w[4], theta1w[5], theta1w[12],
                       theta1w[6], theta1w[7], theta1w[8], theta1w[9], theta1w[10], theta1w[11], 0.0, 0.0])
@@ -237,7 +278,7 @@ def fit_stage2(nwave, nspec, nivar, mw1, mw23, max_n=3000):
     p0w = seed + jitter*np.random.randn(nwalkers, ndim)
     p0w[:, [1,2,6,7,8,9,10,11]] = np.abs(p0w[:, [1,2,6,7,8,9,10,11]])
 
-    sampler = emcee.EnsembleSampler(nwalkers, ndim, lnprob_stage2, args=(nwave, nspec, nivar, mw))
+    sampler = emcee.EnsembleSampler(nwalkers, ndim, lnprob_stage2, args=(nwave, nspec, nivar, mw, margin))
     sampler, convg, burnin = dmost_coadd_emcee.run_sampler(sampler, p0w, max_n)
     facc  = np.mean(sampler.acceptance_fraction)
     chain = sampler.chain[:, burnin:, :].reshape((-1, ndim))
@@ -247,6 +288,11 @@ def fit_stage2(nwave, nspec, nivar, mw1, mw23, max_n=3000):
     EW1 = chain[:,6] + chain[:,9]
     EW2 = chain[:,7] + chain[:,10]
     EW3 = chain[:,8] + chain[:,11]
+
+    if missing1:
+        EW1 = g.FLAT_EW1_OVER_EW2*EW2 + np.random.normal(0.0, g.EW1_SCATTER, size=EW2.shape)
+    if missing3:
+        EW3 = g.FLAT_EW3_OVER_EW2*EW2 + np.random.normal(0.0, g.EW3_SCATTER, size=EW2.shape)
 
     fit  = CaT_GL_gvary_decoupled_freecenters(nwave, *theta_best)
     chi2 = dmost_EW.calc_chi2_ew(nwave, nspec, nivar, mw, fit)
@@ -260,7 +306,7 @@ def fit_stage2(nwave, nspec, nivar, mw1, mw23, max_n=3000):
 
 
 ########################################################################
-def fit_adaptive_GL_gvary(nwave, nspec, nivar, mw, SN):
+def fit_adaptive_GL_gvary(nwave, nspec, nivar, mw, SN, rms_arc=None, enable_missing_escalation=False):
     '''
     STAGE 1 -> STAGE 2. See module docstring above for the full design.
     RETURNS A DICT: theta, fit (curve), chi2, cat, cat_err, ew (LIST OF 3),
@@ -268,6 +314,21 @@ def fit_adaptive_GL_gvary(nwave, nspec, nivar, mw, SN):
     triggered), facc, convg, escalation_reason, ew_flag (0=none, 1=EW1
     analytically substituted [no data coverage], 2=EW3 substituted,
     3=both -- see dmost_cat_model.py's missing-line-coverage section).
+
+    rms_arc (2026-09-16): optional, gates the Stage 2 search-window
+    widening (see stage2_center_margin above) -- None preserves the
+    original fixed-margin behavior exactly.
+
+    enable_missing_escalation (2026-09-16): default False preserves the
+    original behavior (missing-coverage slits always terminal at Stage
+    1). When True, a missing-coverage slit can still escalate to Stage 2
+    on the same msig criterion already computed for it (previously
+    diagnostic-only, "msig_flagged") -- the present line(s) get genuine
+    free-center benefit; the missing line's EW is overridden with the
+    same analytic substitution fit_decoupled_stage_missing uses (see
+    fit_stage2's missing1/missing3 handling), not trusted from the fit.
+    Not yet validated at scale -- opt-in pending the 2026-09-16 ~50-slit
+    validation (research_log_2026-09-16.html).
     '''
     mw1  = (nwave > 8484) & (nwave < 8513)
     mw23 = ((nwave > 8522) & (nwave < 8562)) | ((nwave > 8642) & (nwave < 8682))
@@ -303,15 +364,27 @@ def fit_adaptive_GL_gvary(nwave, nspec, nivar, mw, SN):
         chi2_0 = dmost_EW.calc_chi2_ew(nwave, nspec, nivar, mw, result0['fit'])
         esc_reason = 'missing_ew1' if (missing1 and not missing3) else ('missing_ew3' if (missing3 and not missing1) else 'missing_both')
 
-        # DIAGNOSTIC ONLY: this path never escalates to Stage 2 (no
-        # reduced-dimension Stage 2 model exists yet for a missing line --
-        # would need its own analytic-substitution treatment, same as
-        # fit_decoupled_stage_missing gives Stage 1). But max_missed_sig
-        # on the available (non-missing) windows is still real signal, so
-        # flag it in escalation_reason for triage.
+        # max_missed_sig on the available (non-missing) windows is real
+        # signal from the present line(s) -- flagged in escalation_reason
+        # for triage always; ACTED ON (escalated to Stage 2) only when
+        # enable_missing_escalation=True (2026-09-16, not yet validated
+        # at scale -- see docstring above).
         msig0 = max_missed_sig(nwave, nspec, nivar, result0['fit'])
-        if msig0 > msig_envelope(SN):
+        missing_triggered = msig0 > msig_envelope(SN)
+        if missing_triggered:
             esc_reason = esc_reason + ',msig_flagged'
+
+        if missing_triggered and enable_missing_escalation:
+            margin = stage2_center_margin(rms_arc)
+            result2 = fit_stage2(nwave, nspec, nivar, mw1, mw23, center_margin=margin,
+                                  missing1=missing1, missing3=missing3)
+            cat2_val, cat2_err = result2['cat']
+            return dict(theta=result2['theta_best'], fit=result2['fit'], chi2=result2['chi2'],
+                        cat=cat2_val, cat_err=cat2_err, stage=2,
+                        ew=[result2['ew1'][0], result2['ew2'][0], result2['ew3'][0]],
+                        ew_err=[result2['ew1'][1], result2['ew2'][1], result2['ew3'][1]],
+                        facc=result2['facc'], convg=result2['convg'],
+                        escalation_reason=esc_reason, ew_flag=ew_flag)
 
         return dict(theta=theta0, fit=result0['fit'], chi2=chi2_0,
                     cat=result0['cat'][0], cat_err=result0['cat'][1], stage=0,
@@ -350,7 +423,8 @@ def fit_adaptive_GL_gvary(nwave, nspec, nivar, mw, SN):
         return result
 
     # ---- STAGE 2 ----
-    result2 = fit_stage2(nwave, nspec, nivar, mw1, mw23)
+    margin = stage2_center_margin(rms_arc)
+    result2 = fit_stage2(nwave, nspec, nivar, mw1, mw23, center_margin=margin)
     cat2_val, cat2_err = result2['cat']
     result = dict(theta=result2['theta_best'], fit=result2['fit'], chi2=result2['chi2'],
                   cat=cat2_val, cat_err=cat2_err, stage=2,
