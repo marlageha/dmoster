@@ -109,6 +109,18 @@ DG3_HARDCAP_STAGE2 = 2.0        # 2026-08-27: EW3's own Lorentzian-width
                                  # a ratio floor can't distinguish from a
                                  # genuinely degenerate narrow fit.
 
+# 2026-09-16: DG3_HARDCAP_STAGE2 caps only the RELATIVE deviation dg3, and
+# P2_MAX_STAGE2 (4.0) separately caps the shared base width p3 -- but
+# nothing capped their PRODUCT (the actual EW3 Lorentzian width), unlike
+# EW1's decoupled width, which has both a relative cap (GAMMA_DEV_HARDCAP)
+# AND this same absolute cap on p3*exp(dg1) (GAMMA1_ABS_MAX). Found via
+# 5897l2/Tes01-ESO-5313: p3=3.996 (pinned near P2_MAX_STAGE2) and
+# dg3=1.956 (near DG3_HARDCAP_STAGE2) compounded to an absolute EW3 gamma
+# of 28.2A -- wider than the ~40A EW3 fitting window, physically
+# implausible for a compact atomic line. Matches GAMMA1_ABS_MAX for
+# consistency.
+GAMMA3_ABS_MAX = 3.0
+
 # 2026-09-16: rms_arc-gated window widening for slits that trigger Stage 2
 # (including the new missing-coverage escalation below). rms_arc (the
 # per-slit arc-lamp wavelength-calibration RMS) correlates strongly with
@@ -195,6 +207,8 @@ def lnprior_stage2(theta, center_margin):
         return -np.inf
     if p3 * np.exp(dg1) > g.GAMMA1_ABS_MAX:
         return -np.inf
+    if p3 * np.exp(dg3) > GAMMA3_ABS_MAX:
+        return -np.inf
 
     lnp  = dmost_EW._ln_gauss(p1, g.CENTER, 0.5)
     lnp += dmost_EW._ln_gauss(d1, 0.0, 0.3)
@@ -272,6 +286,14 @@ def fit_stage2(nwave, nspec, nivar, mw1, mw23, max_n=3000, center_margin=None,
                       theta1w[6], theta1w[7], theta1w[8], theta1w[9], theta1w[10], theta1w[11], 0.0, 0.0])
     seed[1] = np.clip(seed[1], 0.42, P2_MAX_STAGE2-0.02)
     seed[2] = np.clip(seed[2], 0.42, P2_MAX_STAGE2-0.02)
+    # 2026-09-16: the Stage 1 seed's own dg3 isn't subject to GAMMA3_ABS_MAX
+    # (that cap is Stage-2-only), so seed[2]*exp(seed[4]) can already
+    # violate it before jitter is even added -- every walker then starts
+    # in a -inf prior region and the chain never properly escapes (found
+    # via 5897l2/Tes01-ESO-5313: seed gamma3=10.4, all 32 walkers invalid
+    # at t=0). Clip dg3 the same way p2/p3 are already clipped above.
+    dg3_max_for_gamma3cap = np.log(GAMMA3_ABS_MAX / seed[2]) - 0.02
+    seed[4] = np.clip(seed[4], -DG3_HARDCAP_STAGE2+0.02, min(DG3_HARDCAP_STAGE2-0.02, dg3_max_for_gamma3cap))
 
     ndim, nwalkers = 14, 32
     jitter = np.array([0.1, 0.05, 0.05, 0.05, 0.05, 0.1, 0.03,0.03,0.03, 0.03,0.03,0.03, 0.15, 0.15])
