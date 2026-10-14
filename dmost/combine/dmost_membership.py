@@ -54,7 +54,7 @@ def plot_isochrone_parsec_decam(dist,feh):
     ms_rbg.sort('rmag')
 
     r_iso  = ms_rbg['rmag'] + 5.*np.log10(dist*1e3) - 5.  
-    gr_iso = ms_rbg['gmag'] - ms_rbg['rmag'] + 0.03
+    gr_iso = ms_rbg['gmag'] - ms_rbg['rmag']
 
     return r_iso,gr_iso
 
@@ -70,7 +70,8 @@ def plot_isochrone_HB(dist):
 
 
 ######################################################
-def membership_CMD(alldata,this_obj,cmd_min = 0.2):
+def membership_CMD_v1(alldata,this_obj,cmd_min = 0.2):
+    # PRE-2026-09-25 CMD MEMBERSHIP (single track, g-r only). Kept for reference.
 
     # GET ISOCHRONE PROPERTIES    
     dist= this_obj['Dist_kpc']
@@ -113,9 +114,232 @@ def membership_CMD(alldata,this_obj,cmd_min = 0.2):
 
 
 ######################################################
-# REMOVE STARS WITH STRONG NaI lines
-# Criteria based on Schiavon+1997
+# CMD MEMBERSHIP (2026-09-25, M. Geha; developed in claude-projects/GMM, src/pgmm/cmd_band.py)
+#  - Allowed region: 12 Gyr PARSEC tracks with [M/H] in feh_guess +/- 2 sigma_int, where
+#    sigma_int is the error-deconvolved CaT [Fe/H] spread of kinematic-core stars
+#    (|v-v_guess| < 1.5 s_guess, R < 2 r_eff, NaI ok, not HB). With < 8 such stars (or
+#    sigma_int -> 0) the band is the single nearest track.
+#  - g-r/r and g-i/i CMDs are evaluated separately. A star with both colours fails only if
+#    it is outside both (P = max); with one colour, that filter alone; with neither, P = 1.
+#  - Error: the (colour, mag) covariance, Var(c)=s1^2+s2^2, Var(m)=s2^2, Cov=-s2^2, projected
+#    onto the offset from the nearest track point, added in quadrature to a floor:
+#    0.2 mag with a measured spread; single track: 0.25 (0.3/0.35 for M_V < -9/-10 non-GCs
+#    when no spread could be measured).
+CMD_NSIG        = 2.0
+CMD_FLOOR       = 0.2
+CMD_FLOOR_NOSPR = 0.25
+CMD_MIN_CORE    = 8
+
+# BLUE BOUNDARY FOR GAS-RICH GALAXIES (2026-09-26, M. Geha)
+# Kirby et al. 2017, ApJ 834, 9 (Sec. 2.2/3.3): 2 Gyr isochrone at the minimum [M/H] of the grid
+# (PARSEC [M/H]=-2.2), RGB + AGB (labels 3,7,8), added to the allowed CMD region (P = max) with the
+# same floor and error ellipse. Applied to systems with log M_HI > 0 in the Pace Local Volume
+# Database (comb_all_supplement.csv, v1.1.1 + overrides; matched via feh_cat_calib/crosswalk.csv).
+CMD_BLUE_ISO   = 'iso_decam_t2_mh-2.2.dat'
+CMD_BLUE_LABELS = (3, 7, 8)
+CMD_BLUE_MAGFAINT = 24.5
+HI_SYSTEMS = {'N6822', 'WLM', 'IC1613', 'IC10', 'LeoA', 'Peg', 'Aqr', 'VV124', 'N205', 'LeoT', 'LGS3', 'N185'}
+
+# OBJECT-SPECIFIC EXTRA CMD TRACKS (file, labels), added like the blue bound (2026-09-26, M. Geha).
+# IC10: members are young supergiants/AGB (M_r -8 to -4 with E(B-V)=0.78); 50 and 100 Myr, [M/H]=-0.5,
+# all phases 1-8.
+CMD_EXTRA_TRACKS = {}   # IC10's 50+100 Myr tracks (iso_decam_t50-100myr_mh-0.5.dat) tried 2026-09-26, dropped
+
+# OBJECTS WITH NO CMD FILTER (P_cmd = 1), compensated by a tighter PM cut (PM_TIGHT)
+# IC10 (2026-09-26, M. Geha): members are young supergiants/AGB at b = -3 deg where the MW
+# disk foreground overlaps them in the CMD; no isochrone region separates them.
+CMD_SKIP = {'IC10'}
+# pm_min floor (mas/yr) with no radius/luminosity relaxation. IC10: 0.5 rejects 55/68 velocity-selected
+# foreground stars with Gaia PMs (was 39) and 9/32 velocity-core stars (was 6).
+PM_TIGHT = {'IC10': 0.5}
+
+
+def cmd_extra_tracks(name):
+    """[(file, labels), ...] added to the band for this object."""
+    out = []
+    if name in HI_SYSTEMS:
+        out.append((CMD_BLUE_ISO, CMD_BLUE_LABELS))
+    out += CMD_EXTRA_TRACKS.get(name, [])
+    return out
+
+
+def _cmd_core_feh_spread(alldata, this_obj):
+    from scipy.optimize import minimize
+    v    = np.asarray(alldata['v'], float)
+    verr = np.asarray(alldata['v_err'], float)
+    fe   = np.asarray(alldata['ew_feh'], float)
+    fer  = np.asarray(alldata['ew_feh_err'], float)
+    naI  = np.asarray(membership_NaI(alldata, this_obj), float)
+    hb   = np.asarray(flag_HB_stars(alldata, this_obj))
+    with np.errstate(invalid='ignore'):
+        m = ((np.abs(v - this_obj['v_guess']) < 1.5*this_obj['s_guess']) &
+             (np.asarray(alldata['rproj_arcm'], float) < 2*this_obj['r_eff_arcm']) &
+             (naI > 0.5) & (verr > 0) & (verr < 15) & (fer > 0) & (fer < 1) & (hb != 1))
+    if np.sum(m) < CMD_MIN_CORE:
+        return np.nan
+    x, e = fe[m], fer[m]
+    def nll(p):
+        s2 = np.exp(2*p[1]) + e**2
+        return 0.5*np.sum(np.log(s2) + (x - p[0])**2/s2)
+    res = minimize(nll, [np.median(x), np.log(0.3)], method='Nelder-Mead')
+    return float(np.exp(res.x[1]))
+
+
+def _cmd_band(this_obj):
+    """([M/H] list, floor) for this object."""
+    iso  = ascii.read(DEIMOS_RAW+'/Photometry/isochrones/iso_decam_t12.dat',header_start=13)
+    grid = np.unique(iso['MH'])
+    return grid, iso
+
+
+def _cmd_gi_tracks(iso, grid, dist, mh_list):
+    dmod = 5.*np.log10(dist*1e3) - 5.
+    i_all, gi_all = [], []
+    for mh in mh_list:
+        s = (iso['MH'] == grid[np.argmin(np.abs(grid - mh))]) & np.isin(iso['label'], [1, 2, 3, 4]) & (iso['rmag'] < 25)
+        i_all.append(np.asarray(iso['imag'][s]) + dmod)
+        gi_all.append(np.asarray(iso['gmag'][s] - iso['imag'][s]))
+    return np.concatenate(i_all), np.concatenate(gi_all)
+
+
+def _cmd_blue_tracks(dist, fname=CMD_BLUE_ISO, labels=CMD_BLUE_LABELS):
+    """(r, g-r, i, g-i) of an extra track (default: Kirby blue bound)."""
+    iso  = ascii.read(DEIMOS_RAW+'/Photometry/isochrones/'+fname, header_start=13)
+    dmod = 5.*np.log10(dist*1e3) - 5.
+    s = (np.isin(iso['label'], labels) &
+         ((np.asarray(iso['rmag']) + dmod < CMD_BLUE_MAGFAINT) | (np.asarray(iso['imag']) + dmod < CMD_BLUE_MAGFAINT)))
+    return (np.asarray(iso['rmag'][s]) + dmod, np.asarray(iso['gmag'][s] - iso['rmag'][s]),
+            np.asarray(iso['imag'][s]) + dmod, np.asarray(iso['gmag'][s] - iso['imag'][s]))
+
+
+def _cmd_gr_tracks(dist, mh_list):
+    rs, grs = [], []
+    for mh in mh_list:
+        r, gr = plot_isochrone_parsec_decam(dist, mh)
+        rs.append(np.asarray(r)); grs.append(np.asarray(gr))
+    r_hb, gr_hb = plot_isochrone_HB(dist)
+    rs.append(np.asarray(r_hb)); grs.append(np.asarray(gr_hb))
+    return np.concatenate(rs), np.concatenate(grs)
+
+
+def _cmd_prob(mag, color, e1, e2, mag_iso, col_iso, floor):
+    dc  = color[:, None] - col_iso[None, :]
+    dmg = mag[:, None] - mag_iso[None, :]
+    k   = np.argmin(dc**2 + dmg**2, axis=1)
+    rows = np.arange(len(mag))
+    dc, dmg = dc[rows, k], dmg[rows, k]
+    d2 = dc**2 + dmg**2
+    d  = np.sqrt(d2)
+    nc = np.divide(dc, d, out=np.ones_like(d), where=d > 0)
+    nm = np.divide(dmg, d, out=np.zeros_like(d), where=d > 0)
+    var_perp = nc**2*(e1**2 + e2**2) + nm**2*e2**2 - 2*nc*nm*e2**2
+    return np.exp(-d2/(2*(var_perp + floor**2)))
+
+
+def membership_CMD(alldata, this_obj, cmd_min=None):
+
+    if this_obj['Name2'] in CMD_SKIP:
+        print('{} CMD filter skipped (CMD_SKIP)'.format(this_obj['Name2']))
+        return np.ones(len(alldata))
+
+    grid, iso = _cmd_band(this_obj)
+    sig = _cmd_core_feh_spread(alldata, this_obj)
+    feh = this_obj['feh_guess']
+    if np.isfinite(sig):
+        lo, hi = feh - CMD_NSIG*sig, feh + CMD_NSIG*sig
+        mh_list = grid[(grid >= lo - 0.05) & (grid <= hi + 0.05)]
+    else:
+        mh_list = []
+    if len(mh_list) == 0:
+        mh_list = grid[[np.argmin(np.abs(grid - feh))]]
+    floor = CMD_FLOOR
+    if len(mh_list) == 1:
+        floor = CMD_FLOOR_NOSPR
+        if (not np.isfinite(sig)) & (this_obj['MV'] < -9.0) & (this_obj['Type'] != 'GC'):
+            floor = max(0.35 if this_obj['MV'] < -10.0 else 0.3, CMD_FLOOR_NOSPR)
+
+    g, r, i    = (np.asarray(alldata[b+'mag_o'], float) for b in 'gri')
+    ge, re, ie = (np.asarray(alldata[b+'mag_err'], float) for b in 'gri')
+    has = lambda m, e: (m > 0) & (e > 0) & (e < 1)
+    hg, hr, hi = has(g, ge), has(r, re), has(i, ie)
+
+    n = len(g)
+    p_gr, p_gi = np.full(n, np.nan), np.full(n, np.nan)
+    m = hg & hr
+    if np.any(m):
+        r_iso, gr_iso = _cmd_gr_tracks(this_obj['Dist_kpc'], mh_list)
+        p_gr[m] = _cmd_prob(r[m], (g - r)[m], ge[m], re[m], r_iso, gr_iso, floor)
+    m = hg & hi
+    if np.any(m):
+        i_iso, gi_iso = _cmd_gi_tracks(iso, grid, this_obj['Dist_kpc'], mh_list)
+        p_gi[m] = _cmd_prob(i[m], (g - i)[m], ge[m], ie[m], i_iso, gi_iso, floor)
+
+    Pmem_cmd = np.fmax(p_gr, p_gi)
+
+    for fname, labels in cmd_extra_tracks(this_obj['Name2']):
+        rb, grb, ib, gib = _cmd_blue_tracks(this_obj['Dist_kpc'], fname, labels)
+        pb_gr, pb_gi = np.full(n, np.nan), np.full(n, np.nan)
+        m = hg & hr
+        if np.any(m):
+            pb_gr[m] = _cmd_prob(r[m], (g - r)[m], ge[m], re[m], rb, grb, floor)
+        m = hg & hi
+        if np.any(m):
+            pb_gi[m] = _cmd_prob(i[m], (g - i)[m], ge[m], ie[m], ib, gib, floor)
+        Pmem_cmd = np.fmax(Pmem_cmd, np.fmax(pb_gr, pb_gi))
+
+    Pmem_cmd[~np.isfinite(Pmem_cmd)] = 1.
+
+    print('{} CMD band [M/H] {:+.2f}..{:+.2f} (sigma_int={}), floor {:.2f}{}'.format(
+          this_obj['Name2'], np.min(mh_list), np.max(mh_list),
+          'nan' if not np.isfinite(sig) else '{:.2f}'.format(sig), floor,
+          ''.join(' + ' + f for f, _ in cmd_extra_tracks(this_obj['Name2']))))
+    return Pmem_cmd
+
+
+######################################################
+# REMOVE STARS WITH STRONG NaI lines (2026-09-28, M. Geha)
+# P_NaI is a linear ramp in EW(Na I): 1 below NAI_LO, 0 above NAI_HI, averaged over the star's
+# Gaussian EW error (closed form, G(z) = z*Phi(z) + phi(z)). Applied only to stars brighter than
+# the isochrone dwarf limit (brightest 12 Gyr M_V with log g >= 4 at feh_guess; stars without
+# M_V are tested) and with 0 < err <= NAI_ERR_MAX. Replaces the step rule (membership_NaI_v1).
+NAI_LO, NAI_HI = 1.0, 1.5
+NAI_ERR_MAX    = 1.0
+NAI_LOGG_DWARF = 4.0
+
+
+def mv_dwarf_limit(this_obj):
+    """Brightest M_V on the 12 Gyr MS/SGB/RGB (labels 1-3) with log g >= NAI_LOGG_DWARF at
+    feh_guess; V from DECam g, r via the Abbott+2021 relation used for MV_o."""
+    iso  = ascii.read(DEIMOS_RAW+'/Photometry/isochrones/iso_decam_t12.dat', header_start=13)
+    grid = np.unique(iso['MH'])
+    s    = (iso['MH'] == grid[np.argmin(np.abs(grid - this_obj['feh_guess']))]) & np.isin(iso['label'], [1, 2, 3])
+    g, r = np.asarray(iso['gmag'][s]), np.asarray(iso['rmag'][s])
+    gr   = g - r
+    V    = np.where(gr <= 0.2, g - 0.465*gr - 0.02, np.where(gr <= 0.7, g - 0.496*gr - 0.015, g - 0.445*gr - 0.062))
+    return float(np.min(V[np.asarray(iso['logg'][s]) >= NAI_LOGG_DWARF]))
+
+
 def membership_NaI(alldata, this_obj):
+
+    ew   = np.asarray(alldata['ew_naI'], float)
+    err  = np.asarray(alldata['ew_naI_err'], float)
+    mv   = np.asarray(alldata['MV_o'], float)
+    Pmem_NaI = np.ones(len(ew))
+
+    mv_lim = mv_dwarf_limit(this_obj)
+    test   = (err > 0) & (err <= NAI_ERR_MAX) & np.isfinite(ew) & ~((mv > -900) & (mv > mv_lim))
+    if np.any(test):
+        s = err[test]
+        G = lambda z: z * norm.cdf(z) + norm.pdf(z)
+        Pmem_NaI[test] = np.clip(s / (NAI_HI - NAI_LO) *
+                                 (G((NAI_HI - ew[test]) / s) - G((NAI_LO - ew[test]) / s)), 0., 1.)
+    return Pmem_NaI
+
+
+######################################################
+# PRE-2026-09-28 NaI RULE (step function), kept for reference
+# Criteria based on Schiavon+1997
+def membership_NaI_v1(alldata, this_obj):
 
     naI_lim  =  1.0
     nstar    = np.size(alldata)
@@ -272,18 +496,18 @@ def membership_PM(alldata, this_obj, Pmem_tmp):
         pmerr = np.sqrt((alldata['gaia_pmra_err']*cos_dec)**2 + alldata['gaia_pmdec_err']**2)*u.arcsec
 
 
-        pm_min = 1.0
+        pm_min = PM_TIGHT.get(this_obj['Name2'], 1.0)
         texp     = np.array(diff2 / (2*(np.array(pmerr)**2 + pm_min**2)))
         Pmem_pm[m_pm] = np.exp(-1.*texp[m_pm])
  
-        # Relax tolerence inside effective radius
-        m= (alldata['rproj_arcm'] < this_obj['r_eff_arcm']) & (m_pm)
+        # Relax tolerence inside effective radius (not for PM_TIGHT objects)
+        m= (alldata['rproj_arcm'] < this_obj['r_eff_arcm']) & (m_pm) & (this_obj['Name2'] not in PM_TIGHT)
         texp[m]       = np.array(diff2[m] / (2*(np.array(pmerr[m])**2 + 1.5*pm_min**2)))
         Pmem_pm[m] = np.exp(-1.*texp[m])
 
 
         # Relax tolerence for large or crowded systems 
-        m= (alldata['rproj_arcm'] < 2*this_obj['r_eff_arcm']) & (m_pm) & (this_obj['MV']<-9)
+        m= (alldata['rproj_arcm'] < 2*this_obj['r_eff_arcm']) & (m_pm) & (this_obj['MV']<-9) & (this_obj['Name2'] not in PM_TIGHT)
         texp[m]       = np.array(diff2[m] / (2*(np.array(pmerr[m])**2 + 2.0*pm_min**2)))
         Pmem_pm[m] = np.exp(-1.*texp[m])
         m= (alldata['rproj_arcm'] < 3*this_obj['r_eff_arcm']) & (m_pm) & (this_obj['MV']<-7)& (this_obj['Type'] == 'GC')

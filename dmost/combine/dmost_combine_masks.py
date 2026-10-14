@@ -91,7 +91,7 @@ def create_allstars(nmasks,nstars):
             filled_column('ew_w1',-999.,nstars),
             filled_column('ew_w2',-999.,nstars),
             filled_column('ew_w3',-999.,nstars),
-            filled_column('ew_gl',-999.,nstars),
+            filled_column('ew_flag',-999.,nstars),
 
             filled_column('tmpl_teff',-999.,nstars),
             filled_column('tmpl_feh',-999.,nstars),
@@ -164,7 +164,7 @@ def create_allstars(nmasks,nstars):
             filled_column('mask_cat_err',-999.*np.ones(nmasks),nstars),
             filled_column('mask_naI_err',-999.*np.ones(nmasks),nstars),
             filled_column('mask_mgI_err',-999.*np.ones(nmasks),nstars),
-            filled_column('mask_cat_gl',-999.*np.ones(nmasks),nstars),
+            filled_column('mask_ew_flag',-999.*np.ones(nmasks),nstars),
 
             filled_column('mask_flag_short_var',-999.*np.ones(nmasks),nstars),
             filled_column('mask_var_short_max_t',-999.*np.ones(nmasks),nstars)
@@ -322,7 +322,7 @@ def combine_mask_ew(stars):
     mgood       = (stars['dmost_v_err'] > 0.) & (stars['cat_err'] > 0.)
     good_stars  = stars[mgood]
     
-    cat,cat_err,naI,naI_err,mgI,mgI_err, gl,ncomb = [-999.,-999.,-999.,-999.,-999.,-999.,-999.,0]
+    cat,cat_err,naI,naI_err,mgI,mgI_err, ew_flag,ncomb = [-999.,-999.,-999.,-999.,-999.,-999.,-999.,0]
     w1,w2,w3 = [-999.,-999.,-999.]
 
     # (a size==1 shortcut used to live here, but the block below already
@@ -383,11 +383,11 @@ def combine_mask_ew(stars):
         w1       = obj['w1']
         w2       = obj['w2']
         w3       = obj['w3']
-        gl       = obj['cat_gl']
+        ew_flag  = obj['cat_ew_flag']
         if (w1 < 0) & (w1 > -500):
             print(obj['w1'],obj['w2'],obj['w3'])
 
-    return cat,cat_err,mgI,mgI_err,naI,naI_err, w1,w2,w3, gl,ncomb 
+    return cat,cat_err,mgI,mgI_err,naI,naI_err, w1,w2,w3, ew_flag,ncomb
 
 
 
@@ -506,7 +506,7 @@ def read_dmost_files(masklist):
                              slits['v_nexp'],slits['coadd_flag'],\
                              slits['coadd_v'],slits['coadd_v_err'],\
                              slits['var_short_pval'], slits['var_short_max_v'],slits['var_short_max_t'],slits['flag_short_var'],\
-                             slits['cat'],slits['cat_err'],slits['cat_gl'],\
+                             slits['cat'],slits['cat_err'],slits['cat_ew_flag'],\
                              slits['naI'],slits['naI_err'],\
                              slits['mgI'],slits['mgI_err']])
                              
@@ -665,7 +665,7 @@ def combine_mask_quantities(nmasks, nstars, group_id, sc_gal, allslits):
                 dmost_allstar['mask_cat'][i,j]   = robj['cat']
                 dmost_allstar['mask_naI'][i,j]   = robj['naI']
                 dmost_allstar['mask_mgI'][i,j]   = robj['mgI']
-                dmost_allstar['mask_cat_gl'][i,j]   = robj['cat_gl']
+                dmost_allstar['mask_ew_flag'][i,j]   = robj['cat_ew_flag']
 
                 dmost_allstar['mask_cat_err'][i,j]  = robj['cat_err']
                 dmost_allstar['mask_naI_err'][i,j]  = robj['naI_err']
@@ -693,7 +693,7 @@ def combine_mask_quantities(nmasks, nstars, group_id, sc_gal, allslits):
         dmost_allstar['tmpl_feh'][i]   = feh
 
         # COMBINE EW
-        cat,cat_err,mgI,mgI_err,naI,naI_err, w1,w2,w3,gl, ncomb = combine_mask_ew(group_slits)
+        cat,cat_err,mgI,mgI_err,naI,naI_err, w1,w2,w3,ew_flag, ncomb = combine_mask_ew(group_slits)
         dmost_allstar['ew_cat'][i]       = cat
         dmost_allstar['ew_cat_err'][i]   = cat_err
         dmost_allstar['ew_mgI'][i]       = mgI
@@ -703,7 +703,7 @@ def combine_mask_quantities(nmasks, nstars, group_id, sc_gal, allslits):
         dmost_allstar['ew_w1'][i]        = w1
         dmost_allstar['ew_w2'][i]        = w2
         dmost_allstar['ew_w3'][i]        = w3
-        dmost_allstar['ew_gl'][i]        = gl
+        dmost_allstar['ew_flag'][i]      = ew_flag
 
 
         # CALCULATE Mean SN
@@ -785,6 +785,7 @@ def combine_masks(object_name, max_obs_date = 20500101,file_create_date='',**kwa
 
 
     # MATCH PHOTOMETRY, MATCH GAIA
+    alldata['system_name'] = object_name   # needed by get_ebv's per-object E(B-V) override
     alldata = dmost_photometry_gaia.match_photometry(object_properties[0],alldata)
     alldata = dmost_photometry_gaia.match_gaia(object_properties[0],alldata)
 
@@ -861,7 +862,7 @@ def combine_masks(object_name, max_obs_date = 20500101,file_create_date='',**kwa
 
     alldata.remove_columns(['mask_v','mask_v_err','mask_nexp','mask_SN','mask_mjd','mask_rms_arc',\
                             'mask_marz_z','mask_marz_flag','mask_marz_tmpl','mask_coadd_v','mask_coadd_verr','mask_coadd_flag',\
-                            'mask_teff','mask_feh','mask_logg','mask_cat_gl','mask_vchi2',\
+                            'mask_teff','mask_feh','mask_logg','mask_ew_flag','mask_vchi2',\
                             'mask_cat','mask_cat_err','mask_naI','mask_naI_err','mask_mgI','mask_mgI_err',\
                             'mask_flag_short_var','mask_var_short_max_t'])
 

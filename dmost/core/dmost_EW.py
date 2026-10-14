@@ -398,8 +398,15 @@ def calc_all_EW(data_dir, slits, mask, arg, pdf, rng):
         mw  = mw1 | mw2 | mw3
 
         # ADAPTIVE STAGE 1/STAGE 2 GL-gvary FIT (DECOUPLED WIDTHS, FREE
-        # CENTERS AND LOW-CaT ESCALATION AS NEEDED -- SEE dmost_cat_fit.py)
-        result = dmost_cat_fit.fit_adaptive_GL_gvary(nwave, nspec, nivar, mw, SN)
+        # CENTERS AND LOW-CaT ESCALATION AS NEEDED -- SEE dmost_cat_fit.py).
+        # rms_arc widens the Stage 2 search window when the wavelength
+        # calibration is poor; enable_missing_escalation lets missing-
+        # coverage slits still escalate on their own msig signal instead
+        # of always staying terminal at Stage 1 (both 2026-09-16, see
+        # research_log_2026-09-16.html).
+        result = dmost_cat_fit.fit_adaptive_GL_gvary(nwave, nspec, nivar, mw, SN,
+                                                       rms_arc=slits['rms_arc'][arg],
+                                                       enable_missing_escalation=True)
 
         CaT_fit  = result['fit']
         CaT_chi2 = result['chi2']
