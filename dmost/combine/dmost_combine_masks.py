@@ -828,7 +828,7 @@ def combine_masks(object_name, max_obs_date = 20500101,file_create_date='',**kwa
     mhb   = (alldata['flag_HB'] == 1) | (alldata['tmpl_teff'] >7000)
     alldata['ew_feh'][mhb]     = -999.
     alldata['ew_feh_err'][mhb] = -999.
-    mcalib = (alldata['MV_o'] > 3.) | (alldata['ew_feh_err'] < 0) | (alldata['ew_cat_err'] < 0)| (alldata['Pmem'] < 0.2)
+    mcalib = (alldata['MV_o'] > dmost_photometry_gaia.CAT_MV_MAX) | (alldata['ew_feh_err'] < 0) | (alldata['ew_cat_err'] < 0)| (alldata['Pmem'] < 0.2)
     alldata['ew_feh'][mcalib]     = -999.
     alldata['ew_feh_err'][mcalib] = -999.
 

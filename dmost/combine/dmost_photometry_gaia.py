@@ -19,6 +19,14 @@ from scipy.stats import truncnorm
 # (Massey & Armandroff 1995). SFD98 gives 1.2-1.6 across the field at b = -3 deg.
 EBV_OVERRIDE = {'IC10': 0.78 / 0.86}
 
+# Legacy Survey north/south split: BASS+MzLS (northern) imaging at Dec >= 32.375 deg.
+LS_NORTH_DEC = 32.375
+
+# FAINT LIMIT OF THE CaT [Fe/H] CALIBRATION: M_V < 3, WITH A 0.05 mag TOLERANCE SO
+# STARS AT THE EDGE (e.g. Dra2, M_V = 3.016, 3.018) ARE NOT LOST TO M_V UNCERTAINTY
+# (2026-10-23, M. Geha).
+CAT_MV_MAX = 3.05
+
 
 def get_ebv(allspec,pandas = 0, sdss = 0, ps1 = 0):
 
@@ -264,7 +272,7 @@ def CaT_to_FeH(alldata):
 
         alldata['ew_feh'][ii]      = -999.
         alldata['ew_feh_err'][ii]  = -999.
-        if (slt['MV_o'] > -99) & (slt['ew_cat'] > 0.) & (slt['MV_o'] < 3):
+        if (slt['MV_o'] > -99) & (slt['ew_cat'] > 0.) & (slt['MV_o'] < CAT_MV_MAX):
 
             # MAGNITUDE ERRORS
             mag     = slt['MV_o']
@@ -684,7 +692,10 @@ def match_photometry(obj,allspec):
         # 2019, ApJS 245, 4 -- SO A RESIDUAL BASS/DECam MISMATCH REFLECTS
         # THE UNDERLYING INSTRUMENTS, NOT THE PIPELINE), AND CONFIRMED
         # (2026-08-24, M. Geha) TO BE UNCHANGED IN DR11.
-        if np.median(ls_dr11['dec'] > 34.):
+        # NORTHERN (BASS+MzLS) IMAGING IS Dec >= 32.375 (Legacy Survey
+        # north/south split); was Dec > 34, which missed CVn1 and Boo5
+        # (2026-10-23).
+        if np.median(ls_dr11['dec']) > LS_NORTH_DEC:
             m = (ls_dr11['gmag'] > 0) & (ls_dr11['rmag'] > 0)
             ls_dr11['rmag'][m] =  -0.0382 * (ls_dr11['gmag'][m] - ls_dr11['rmag'][m]) + 0.0108 + ls_dr11['rmag'][m]
 
@@ -1385,7 +1396,7 @@ def match_photometry(obj,allspec):
         # filter at all, so a DR11 CMD point is structurally impossible
         # here. Real g,r are still usable (g for the S/N-vs-mag diagnostic;
         # r gets the same BASS correction as the ls_dr11-primary branch
-        # above for Dec>34 fields). Recovered 3/8613 stars in the
+        # above for northern Dec>32.375 fields). Recovered 3/8613 stars in the
         # 2026-08-31 flow-down validation (2 And14, 1 And22) -- small, but
         # real. See research_log_2026-08-31.html.
         dr11_file = DEIMOS_RAW + '/Photometry/legacy_DR11/ls_dr11_'+obj['Name2']+'.csv'
@@ -1411,7 +1422,7 @@ def match_photometry(obj,allspec):
                 if len(mt_dr11) > 0:
                     g_dr11 = np.asarray(dr11['dered_mag_g'][idx[dcut]], dtype=float)
                     r_dr11 = np.asarray(dr11['dered_mag_r'][idx[dcut]], dtype=float)
-                    if np.median(allspec['DEC'][mt_dr11]) > 34.:
+                    if np.median(allspec['DEC'][mt_dr11]) > LS_NORTH_DEC:
                         gr = g_dr11 - r_dr11
                         r_dr11 = -0.0382 * gr + 0.0108 + r_dr11
 

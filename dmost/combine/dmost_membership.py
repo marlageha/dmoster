@@ -692,7 +692,7 @@ def flag_good_data(alldata):
 
     # REMOVE SERENDIPS THAT DON"T PASS STRICTER QUALITY CUTS
     m_ser1 = (alldata['objname'] == 'SERENDIP') & (alldata['v_chi2'] > 50) & (alldata['SN'] < 50) 
-    m_ser2 = (alldata['objname'] == 'SERENDIP') & (alldata['rmag_o'] < 0)
+    m_ser2 = (alldata['objname'] == 'SERENDIP') & ((alldata['gmag_o'] < 0) | ((alldata['rmag_o'] < 0) & (alldata['imag_o'] < 0)))
 
     flag_poor = m_err | m_ser1 | m_ser2
     alldata['Pmem'][flag_poor] = 0
@@ -743,8 +743,9 @@ def find_members(alldata,this_obj):
 
 
     # BINARY MEMBERSHIP THRESHOLD
-    # REMOVE STARS WITH NO PHOTOEMTRY
-    m_nophot       = (alldata['rmag_o'] <0) | (alldata['gmag_o'] <0)
+    # REMOVE STARS WITH NO PHOTOEMTRY: NEED g PLUS r OR i (2026-10-23 --
+    # was g AND r, which dropped PAndAS stars with g,i but no r)
+    m_nophot       = (alldata['gmag_o'] <0) | ((alldata['rmag_o'] <0) & (alldata['imag_o'] <0))
 
 
 
