@@ -22,6 +22,10 @@ EBV_OVERRIDE = {'IC10': 0.78 / 0.86}
 # Legacy Survey north/south split: BASS+MzLS (northern) imaging at Dec >= 32.375 deg.
 LS_NORTH_DEC = 32.375
 
+# g-r estimated from r-i (stellar locus) for stars with r,i but no g is clipped to
+# the RGB range (2026-10-24).
+GR_EST_MIN, GR_EST_MAX = 0.3, 1.3
+
 # FAINT LIMIT OF THE CaT [Fe/H] CALIBRATION: M_V < 3, WITH A 0.05 mag TOLERANCE SO
 # STARS AT THE EDGE (e.g. Dra2, M_V = 3.016, 3.018) ARE NOT LOST TO M_V UNCERTAINTY
 # (2026-10-23, M. Geha).
@@ -149,6 +153,22 @@ def calc_MV_star(allspec,obj):
    # IF NO PHOTOMETRY EXISTS
     m = (allspec['rmag_err'] <= -999.0) & (allspec['gmag_err'] <= -999.0)
     allspec['MV_o'][m] = -999.0
+
+    # r,i BUT NO g (2026-10-24, M. Geha): estimate g-r from r-i with the
+    # dwarf-galaxy stellar locus (r-i = 0.4271*(g-r) - 0.0612, as for PANDAS
+    # below) instead of the RMAG ONLY fallback's fixed g-r = 0.3, which put
+    # red giants (g-r ~ 0.6-0.9) ~0.2-0.3 mag too faint in V.
+    m_ri = (allspec['gmag_o'] < 0) & (allspec['rmag_o'] > 0) & (allspec['imag_o'] > 0)
+    if np.any(m_ri):
+        r_ri   = allspec['rmag_o'][m_ri]
+        # clipped to the RGB range: the locus extrapolates to absurd g-r for
+        # odd r-i (r-i ~ 1 -> g-r ~ 2.5), moving M_V by up to 2-3 mag
+        gr_est = np.clip((r_ri - allspec['imag_o'][m_ri] + 0.0612) / 0.4271, GR_EST_MIN, GR_EST_MAX)
+        g_est  = r_ri + gr_est
+        V_ri = np.where(gr_est <= 0.2, g_est - 0.465*gr_est - 0.02,
+               np.where(gr_est <= 0.7, g_est - 0.496*gr_est - 0.015,
+                                       g_est - 0.445*gr_est - 0.062))
+        allspec['MV_o'][m_ri] = V_ri - dmod
 
 
     # PANDAS OBJECTS: V FROM g,i WHEREVER BOTH ARE GOOD (2026-10-05, M. Geha).
@@ -625,6 +645,108 @@ def _has_data(path):
     return os.path.isfile(path) and os.path.getsize(path) > 0
 
 
+# PER-OBJECT MATCH RADIUS (2026-10-23, M. Geha): the standard radius is 1.25"
+# for every catalog. These objects have DEIMOS slit positions offset from PS1
+# by ~0.5-1.6" (Pal7 median 1.6", 75% of its PS1 matches fall at 1.25-2.25";
+# N6656 20%, N6366 14%), so they keep the 2.25" radius formerly used for all
+# PanS1-primary objects. M32 is tighter for crowding (see match_photometry).
+MATCH_RADIUS_OVERRIDE = {'M32': 0.5, 'Pal7': 2.25, 'N6656': 2.25, 'N6366': 2.25}
+
+
+def ps1_stack_match(obj, allspec, rad, only_missing=True):
+    """Match DEIMOS stars to the local PS1 DR2 stack catalog and fill
+    dereddened, DECam-transformed g,r,i (2026-10-23, M. Geha). One rule
+    for PS1 everywhere -- the PanS1-primary branch and every gap-filler --
+    replacing a primary branch that used raMean/decMean, no
+    primaryDetection cut, g,r err < 0.5 and a 2.25" radius:
+    one row per objID (primaryDetection row, else bestDetection row; no
+    duplicate detections from overlapping skycells), stack positions (mean position where the stack one is
+    missing), real r,i < 28 (g optional), no error cut, per-star radius rad
+    (Quantity array; 2" for serendips). With only_missing,
+    fills only stars with no g yet. Tag 'PS1_DR2'."""
+    ps1_file = os.getenv('DEIMOS_RAW') + '/Photometry/PanS/PanS1_'+obj['Name2']+'.csv'
+    if not _has_data(ps1_file):
+        return allspec
+    pans = ascii.read(ps1_file)
+    # r,i REQUIRED, g OPTIONAL (2026-10-24, M. Geha): was g,r,i all required,
+    # which dropped faint red giants PS1 detects in r,i but not g (e.g. 15
+    # Cas III members at r~22.5). Such stars keep r,i with g = -999; they
+    # still count as "no photometry" for membership (no g -> no CMD test),
+    # but now get M_V from r (calc_MV_star r-only branch) and a CaT [Fe/H].
+    m = (pans['rPSFMag'] > -900) & (pans['iPSFMag'] > -900) & \
+        (pans['rPSFMag'] < 28) & (pans['iPSFMag'] < 28)
+    pans = pans[m]
+    # PRIMARY-OR-BEST (2026-10-24, M. Geha): one row per objID, chosen from
+    # its primaryDetection / bestDetection rows. In the And19 file 12% of objIDs have no primary row
+    # (dropped entirely before); 6,197 of those (3.6% of all objIDs) have a
+    # best row and are recovered (e.g. And19 a19_03521: one row, primary=0,
+    # best=1, 37 detections, 0.13" from the slit).
+    # Among an objID's primary/best rows, one with g wins (then primary over
+    # best), so a g-less primary row never hides a best row that has g.
+    prim = np.asarray(pans['primaryDetection'] == 1)
+    best = np.asarray(pans['bestDetection'] == 1)
+    gcol = np.asarray(pans['gPSFMag'], float)
+    hasg = (gcol > -900) & (gcol < 28)
+    if not np.any(prim | best):
+        return allspec
+    pans = pans[prim | best]
+    prio = (4*hasg + 2*prim + best)[prim | best]
+    o = np.lexsort((-prio, np.asarray(pans['objID'])))
+    first = np.r_[True, np.asarray(pans['objID'])[o][1:] != np.asarray(pans['objID'])[o][:-1]]
+    pans = pans[o[first]]
+    stack = (pans['raStack'] > -900) & (pans['decStack'] >= -90) & (pans['decStack'] <= 90)
+    ra  = np.where(stack, pans['raStack'], pans['raMean'])
+    dec = np.where(stack, pans['decStack'], pans['decMean'])
+    ok  = (ra > -900) & (dec >= -90) & (dec <= 90)
+    pans, ra, dec = pans[ok], ra[ok], dec[ok]
+    if len(pans) == 0:
+        return allspec
+
+    # TWO-PASS MATCH (2026-10-24): rows with g first; a star with no g-row
+    # within rad may then take an r,i-only row, but only if it has no r and
+    # no i yet (so an r,i-only PS1 row never displaces a farther g,r,i match
+    # or an earlier stage's r,i).
+    gall = np.asarray(pans['gPSFMag'], float)
+    rows_g = np.flatnonzero((gall > -900) & (gall < 28))
+    cdeimos = SkyCoord(ra=allspec['RA']*u.degree, dec=allspec['DEC']*u.degree)
+    need = (allspec['gmag_o'] < 0) if only_missing else np.ones(len(allspec), bool)
+    idx = np.zeros(len(allspec), int)
+    dcut = np.zeros(len(allspec), bool)
+    if len(rows_g):
+        ig, dg, _ = cdeimos.match_to_catalog_sky(SkyCoord(ra=ra[rows_g]*u.degree, dec=dec[rows_g]*u.degree))
+        mg = (dg < rad) & need
+        idx[mg], dcut[mg] = rows_g[ig[mg]], True
+    ia, da, _ = cdeimos.match_to_catalog_sky(SkyCoord(ra=ra*u.degree, dec=dec*u.degree))
+    mri = (da < rad) & need & ~dcut & (allspec['rmag_o'] < 0) & (allspec['imag_o'] < 0)
+    idx[mri], dcut[mri] = ia[mri], True
+    mt = np.flatnonzero(dcut)
+    if len(mt) == 0:
+        return allspec
+
+    # PS1-native reddening, dereddened BEFORE the transform to DECam
+    allspec, Ar, Ag, Ai = get_ebv(allspec, ps1=1)
+    g_ps1 = pans['gPSFMag'][idx[dcut]] - Ag[mt]
+    r_ps1 = pans['rPSFMag'][idx[dcut]] - Ar[mt]
+    i_ps1 = pans['iPSFMag'][idx[dcut]] - Ai[mt]
+    # No g: transform with (g-i) estimated from (r-i) via the dwarf-galaxy
+    # stellar locus used for PAndAS (r-i = 0.4271*(g-r) - 0.0612).
+    g_raw = np.asarray(pans['gPSFMag'][idx[dcut]], float)
+    hg = (g_raw > -900) & (g_raw < 28)
+    ri = r_ps1 - i_ps1
+    g_for_tr = np.where(hg, g_ps1, i_ps1 + np.clip((ri + 0.0612)/0.4271, GR_EST_MIN, GR_EST_MAX) + ri)
+    g_decals, r_decals, i_decals = transform_ps12decals(g_for_tr, r_ps1, i_ps1)
+
+    allspec['gmag_o'][mt] = np.where(hg, g_decals, -999.)
+    allspec['rmag_o'][mt] = r_decals
+    allspec['imag_o'][mt] = i_decals
+    allspec['gmag_err'][mt] = np.where(hg, pans['gPSFMagErr'][idx[dcut]], -999.)
+    allspec['rmag_err'][mt] = pans['rPSFMagErr'][idx[dcut]]
+    allspec['imag_err'][mt] = pans['iPSFMagErr'][idx[dcut]]
+    # 7-char tag to fit the fixed-width phot_source column
+    allspec['phot_source'][mt] = 'PS1_DR2'
+    return allspec
+
+
 ###########################################
 ###########################################
 def match_photometry(obj,allspec):
@@ -638,14 +760,12 @@ def match_photometry(obj,allspec):
 
     # DEFINE MATCHING LENGTH
     dm = 1.25
-    dm_serendip = 2.
 
     # M32-SPECIFIC REDUCED MATCH RADIUS (2026-09-01, M. Geha): M32's
     # extreme crowding gives a Poisson chance-alignment risk of ~23% at
     # the standard 1.25" (local PS1 source density near M32's center) --
     # reduced to 0.5" drops that to ~4%. See research_log_2026-08-31.html.
-    if obj['Name2'] == 'M32':
-        dm = 0.5
+    dm = MATCH_RADIUS_OVERRIDE.get(obj['Name2'], dm)
 
     # GAIA LAST-RESORT MATCH RADIUS (2026-09-10, M. Geha): widened from
     # the shared `dm` (1.25") to 1.5" specifically for the Gaia gap-filler
@@ -655,6 +775,21 @@ def match_photometry(obj,allspec):
     # suppress chance alignment in a crowded field and widening it would
     # reintroduce the same risk it was added to fix.
     dm_gaia = 0.5 if obj['Name2'] == 'M32' else 1.5
+
+    # SERENDIP MATCH RADIUS (2026-10-24, M. Geha): serendipitous sources
+    # (positions from the 2D spectra, less accurate than mask-design target
+    # positions) match at 2" in every catalog -- was 2" only as a second pass
+    # in the ls_dr11 and munozf branches, the standard radius everywhere else.
+    # Never smaller than the object's target radius; M32 keeps 0.5" for
+    # crowding. rad / rad_gaia are per-star radii used by every match below.
+    is_ser = np.asarray(allspec['serendip'] == 1)
+    if obj['Name2'] == 'M32':
+        dm_serendip, dm_serendip_gaia = dm, dm_gaia
+    else:
+        dm_serendip      = max(dm, 2.0)
+        dm_serendip_gaia = max(dm_gaia, 2.0)
+    rad      = np.where(is_ser, dm_serendip, dm) * u.arcsec
+    rad_gaia = np.where(is_ser, dm_serendip_gaia, dm_gaia) * u.arcsec
 
   #####################
     ### PRIMARY SOURCE:   LEGACY DR11 (replaces DR10 -- DR11 has native
@@ -706,43 +841,22 @@ def match_photometry(obj,allspec):
         idx, d2d, d3d = cdeimos.match_to_catalog_sky(cls_dr11)
         foo = np.arange(0,np.size(idx),1)
 
-        mt = foo[d2d < dm*u.arcsec]
+        mt = foo[d2d < rad]
         print(np.size(mt))
 
-        allspec['gmag_o'][mt] = ls_dr11['gmag'][idx[d2d < dm*u.arcsec]]
-        allspec['rmag_o'][mt] = ls_dr11['rmag'][idx[d2d < dm*u.arcsec]]
-        allspec['imag_o'][mt] = ls_dr11['imag'][idx[d2d < dm*u.arcsec]]
+        allspec['gmag_o'][mt] = ls_dr11['gmag'][idx[d2d < rad]]
+        allspec['rmag_o'][mt] = ls_dr11['rmag'][idx[d2d < rad]]
+        allspec['imag_o'][mt] = ls_dr11['imag'][idx[d2d < rad]]
 
-        allspec['gmag_err'][mt] = legacy_mag_err(ls_dr11['flux_g'][idx[d2d < dm*u.arcsec]] , ls_dr11['flux_ivar_g'][idx[d2d < dm*u.arcsec]] )
-        allspec['rmag_err'][mt] = legacy_mag_err(ls_dr11['flux_r'][idx[d2d < dm*u.arcsec]] , ls_dr11['flux_ivar_r'][idx[d2d < dm*u.arcsec]] )
-        allspec['imag_err'][mt] = legacy_mag_err(ls_dr11['flux_i'][idx[d2d < dm*u.arcsec]] , ls_dr11['flux_ivar_i'][idx[d2d < dm*u.arcsec]] )
+        allspec['gmag_err'][mt] = legacy_mag_err(ls_dr11['flux_g'][idx[d2d < rad]] , ls_dr11['flux_ivar_g'][idx[d2d < rad]] )
+        allspec['rmag_err'][mt] = legacy_mag_err(ls_dr11['flux_r'][idx[d2d < rad]] , ls_dr11['flux_ivar_r'][idx[d2d < rad]] )
+        allspec['imag_err'][mt] = legacy_mag_err(ls_dr11['flux_i'][idx[d2d < rad]] , ls_dr11['flux_ivar_i'][idx[d2d < rad]] )
 
         allspec['phot_source'][mt] = 'ls_dr11'
-        allspec['phot_type'][mt] = ls_dr11['type'][idx[d2d < dm*u.arcsec]]
+        allspec['phot_type'][mt] = ls_dr11['type'][idx[d2d < rad]]
 
 
 
-        # INCREASE FOR SERENDIPS W/O Match
-        sm  = (d2d < dm_serendip*u.arcsec) & (allspec['serendip'] == 1) & (allspec['rmag_o'] < 0)
-
-
-        if np.sum(sm) > 0:
-            mts = foo[sm]
-            #print(allspec['rmag_o'][mts])
-
-            allspec['gmag_o'][mts] = ls_dr11['gmag'][idx[sm]]
-            allspec['rmag_o'][mts] = ls_dr11['rmag'][idx[sm]]
-            allspec['imag_o'][mts] = ls_dr11['imag'][idx[sm]]
-
-            allspec['gmag_err'][mts] = legacy_mag_err(ls_dr11['flux_g'][idx[sm]] , ls_dr11['flux_ivar_g'][idx[sm]] )
-            allspec['rmag_err'][mts] = legacy_mag_err(ls_dr11['flux_r'][idx[sm]] , ls_dr11['flux_ivar_r'][idx[sm]] )
-            allspec['imag_err'][mts] = legacy_mag_err(ls_dr11['flux_i'][idx[sm]] , ls_dr11['flux_ivar_i'][idx[sm]] )
-
-            allspec['phot_source'][mts] = 'ls_dr11'
-            allspec['phot_type'][mts] = ls_dr11['type'][idx[sm]]
-
-            #for ob in allspec[mts]:
-            #    print(ob['rmag_o'],ob['RA'],ob['DEC'],ob['SN'],ob['marz_flag'])
 
         # PS1_DR2 STACK GAP-FILLER (2026-09-01, M. Geha): ls_dr11-primary
         # objects previously had no fallback at all. Checked across all 85
@@ -756,38 +870,7 @@ def match_photometry(obj,allspec):
         # every other gap-filler in this cascade -- see the pandas-branch
         # SDSS comment for the general argument). See
         # research_log_2026-09-01.html.
-        ps1_file = DEIMOS_RAW + '/Photometry/PanS/PanS1_'+obj['Name2']+'.csv'
-        if _has_data(ps1_file):
-            pans = ascii.read(ps1_file)
-            mps1 = (pans['primaryDetection'] == 1) & (pans['raStack'] > -900) & \
-                   (pans['decStack'] >= -90) & (pans['decStack'] <= 90) & \
-                   (pans['gPSFMag'] > -900) & (pans['rPSFMag'] > -900) & (pans['iPSFMag'] > -900) & \
-                   (pans['gPSFMag'] < 28) & (pans['rPSFMag'] < 28) & (pans['iPSFMag'] < 28)
-            pans = pans[mps1]
-
-            if len(pans) > 0:
-                cpans_dr11 = SkyCoord(ra=pans['raStack']*u.degree, dec=pans['decStack']*u.degree)
-                idx_ps1, d2d_ps1, d3d_ps1 = cdeimos.match_to_catalog_sky(cpans_dr11)
-                foo_ps1 = np.arange(0, np.size(idx_ps1), 1)
-
-                still_missing = (allspec['gmag_o'] < 0) & (allspec['imag_o'] < 0)
-                dcut_ps1 = (d2d_ps1 < dm*u.arcsec) & still_missing
-                mt_ps1 = foo_ps1[dcut_ps1]
-
-                if len(mt_ps1) > 0:
-                    allspec, Ar_ps1b, Ag_ps1b, Ai_ps1b = get_ebv(allspec, ps1=1)
-                    g_ps1 = pans['gPSFMag'][idx_ps1[dcut_ps1]] - Ag_ps1b[mt_ps1]
-                    r_ps1 = pans['rPSFMag'][idx_ps1[dcut_ps1]] - Ar_ps1b[mt_ps1]
-                    i_ps1 = pans['iPSFMag'][idx_ps1[dcut_ps1]] - Ai_ps1b[mt_ps1]
-                    g_decals, r_decals, i_decals = transform_ps12decals(g_ps1, r_ps1, i_ps1)
-
-                    allspec['gmag_o'][mt_ps1] = g_decals
-                    allspec['rmag_o'][mt_ps1] = r_decals
-                    allspec['imag_o'][mt_ps1] = i_decals
-                    allspec['gmag_err'][mt_ps1] = pans['gPSFMagErr'][idx_ps1[dcut_ps1]]
-                    allspec['rmag_err'][mt_ps1] = pans['rPSFMagErr'][idx_ps1[dcut_ps1]]
-                    allspec['imag_err'][mt_ps1] = pans['iPSFMagErr'][idx_ps1[dcut_ps1]]
-                    allspec['phot_source'][mt_ps1] = 'PS1_DR2'
+        allspec = ps1_stack_match(obj, allspec, rad, only_missing=True)
 
 
     #####################
@@ -848,14 +931,14 @@ def match_photometry(obj,allspec):
 
         # Get SDSS-native Ar/Ag, deredden BEFORE transform to DECaLS
         allspec, Ar, Ag, Ai = get_ebv(allspec, sdss=1)
-        mt = foo[d2d < dm*u.arcsec]
+        mt = foo[d2d < rad]
 
         # TRANSFORM SDSS TO DECam (input already dereddened in native system).
         # Borrow real SDSS DR14 i where this field/star has it, and use the
         # full g,r,i DES transform there; fall back to the (g-r)+0.25 proxy
         # (Dey+2019) transform where no independent i is available.
-        r_sdss = munozf['r'][idx[d2d < dm*u.arcsec]] - Ar[mt]
-        g_sdss = munozf['g'][idx[d2d < dm*u.arcsec]] - Ag[mt]
+        r_sdss = munozf['r'][idx[d2d < rad]] - Ar[mt]
+        g_sdss = munozf['g'][idx[d2d < rad]] - Ag[mt]
         i_sdss, i_sdss_err = borrow_sdss_i(allspec['RA'][mt], allspec['DEC'][mt], Ai[mt], obj['Name2'])
         has_i = np.isfinite(i_sdss)
 
@@ -870,37 +953,12 @@ def match_photometry(obj,allspec):
 
         allspec['rmag_o'][mt]   = r_decals
         allspec['gmag_o'][mt]   = g_decals
-        allspec['rmag_err'][mt] = munozf['rerr'][idx[d2d < dm*u.arcsec]]
-        allspec['gmag_err'][mt] = munozf['gerr'][idx[d2d < dm*u.arcsec]]
+        allspec['rmag_err'][mt] = munozf['rerr'][idx[d2d < rad]]
+        allspec['gmag_err'][mt] = munozf['gerr'][idx[d2d < rad]]
 
         allspec['phot_source'][mt] = 'munozf'
 
 
-       # INCREASE FOR SERENDIPS W/O Match
-        sm  = (d2d < dm_serendip*u.arcsec) & (allspec['serendip'] == 1) & (allspec['rmag_o'] < 0)
-
-        if np.sum(sm) > 0:
-            mts = foo[sm]
-
-            r_sdss_s = munozf['r'][idx[sm]] - Ar[mts]
-            g_sdss_s = munozf['g'][idx[sm]] - Ag[mts]
-            i_sdss_s, i_sdss_err_s = borrow_sdss_i(allspec['RA'][mts], allspec['DEC'][mts], Ai[mts], obj['Name2'])
-            has_i_s = np.isfinite(i_sdss_s)
-
-            g_decals_s = np.zeros(len(mts))
-            r_decals_s = np.zeros(len(mts))
-            if np.any(has_i_s):
-                g_decals_s[has_i_s], r_decals_s[has_i_s], i_decam_s = transform_sdss2decam_des(g_sdss_s[has_i_s], r_sdss_s[has_i_s], i_sdss_s[has_i_s])
-                allspec['imag_o'][mts[has_i_s]]   = i_decam_s
-                allspec['imag_err'][mts[has_i_s]] = i_sdss_err_s[has_i_s]
-            if np.any(~has_i_s):
-                g_decals_s[~has_i_s], r_decals_s[~has_i_s] = transform_sdss2decals(g_sdss_s[~has_i_s], r_sdss_s[~has_i_s])
-
-            allspec['rmag_o'][mts]   = r_decals_s
-            allspec['gmag_o'][mts]   = g_decals_s
-            allspec['rmag_err'][mts] = munozf['rerr'][idx[sm]]
-            allspec['gmag_err'][mts] = munozf['gerr'][idx[sm]]
-            allspec['phot_source'][mts] = 'munozf'
 
 
      
@@ -929,22 +987,22 @@ def match_photometry(obj,allspec):
 
         idx, d2d, d3d = cdeimos.match_to_catalog_sky(csdss)
         foo = np.arange(0,np.size(idx),1)
-        mt = foo[d2d < dm*u.arcsec]
+        mt = foo[d2d < rad]
 
         # Get SDSS-native Ar/Ag/Ai, deredden BEFORE transform to DECam
         allspec, Ar, Ag, Ai = get_ebv(allspec, sdss=1)
 
-        r_sdss = sdss['rmag'][idx[d2d < dm*u.arcsec]] - Ar[mt]
-        g_sdss = sdss['gmag'][idx[d2d < dm*u.arcsec]] - Ag[mt]
-        i_sdss = sdss['imag'][idx[d2d < dm*u.arcsec]] - Ai[mt]
+        r_sdss = sdss['rmag'][idx[d2d < rad]] - Ar[mt]
+        g_sdss = sdss['gmag'][idx[d2d < rad]] - Ag[mt]
+        i_sdss = sdss['imag'][idx[d2d < rad]] - Ai[mt]
 
         g_decam, r_decam, i_decam = transform_sdss2decam_des(g_sdss, r_sdss, i_sdss)
         allspec['rmag_o'][mt] =  r_decam
         allspec['gmag_o'][mt] =  g_decam
         allspec['imag_o'][mt] =  i_decam
-        allspec['rmag_err'][mt] = sdss['rmag_err'][idx[d2d < dm*u.arcsec]]
-        allspec['gmag_err'][mt] = sdss['gmag_err'][idx[d2d < dm*u.arcsec]]
-        allspec['imag_err'][mt] = sdss['imag_err'][idx[d2d < dm*u.arcsec]]
+        allspec['rmag_err'][mt] = sdss['rmag_err'][idx[d2d < rad]]
+        allspec['gmag_err'][mt] = sdss['gmag_err'][idx[d2d < rad]]
+        allspec['imag_err'][mt] = sdss['imag_err'][idx[d2d < rad]]
 
         # FIX NULLS
         mr = (allspec['rmag_err'] > 9.0) | (allspec['rmag_o'] > 100)
@@ -966,38 +1024,7 @@ def match_photometry(obj,allspec):
         # Pal5's own target list runs out to 54' for its tidal-stream
         # follow-up, so a wider local PanS1_Pal5.csv pull would recover
         # more of the rest; not done here). See research_log_2026-09-02.html.
-        ps1_file = DEIMOS_RAW + '/Photometry/PanS/PanS1_'+obj['Name2']+'.csv'
-        if _has_data(ps1_file):
-            pans = ascii.read(ps1_file)
-            mps1 = (pans['primaryDetection'] == 1) & (pans['raStack'] > -900) & \
-                   (pans['decStack'] >= -90) & (pans['decStack'] <= 90) & \
-                   (pans['gPSFMag'] > -900) & (pans['rPSFMag'] > -900) & (pans['iPSFMag'] > -900) & \
-                   (pans['gPSFMag'] < 28) & (pans['rPSFMag'] < 28) & (pans['iPSFMag'] < 28)
-            pans = pans[mps1]
-
-            if len(pans) > 0:
-                cpans_ps1 = SkyCoord(ra=pans['raStack']*u.degree, dec=pans['decStack']*u.degree)
-                idx_ps1, d2d_ps1, d3d_ps1 = cdeimos.match_to_catalog_sky(cpans_ps1)
-                foo_ps1 = np.arange(0, np.size(idx_ps1), 1)
-
-                still_missing = (allspec['gmag_o'] < 0) & (allspec['imag_o'] < 0)
-                dcut_ps1 = (d2d_ps1 < dm*u.arcsec) & still_missing
-                mt_ps1 = foo_ps1[dcut_ps1]
-
-                if len(mt_ps1) > 0:
-                    allspec, Ar_ps1, Ag_ps1, Ai_ps1 = get_ebv(allspec, ps1=1)
-                    g_ps1 = pans['gPSFMag'][idx_ps1[dcut_ps1]] - Ag_ps1[mt_ps1]
-                    r_ps1 = pans['rPSFMag'][idx_ps1[dcut_ps1]] - Ar_ps1[mt_ps1]
-                    i_ps1 = pans['iPSFMag'][idx_ps1[dcut_ps1]] - Ai_ps1[mt_ps1]
-                    g_decals, r_decals, i_decals = transform_ps12decals(g_ps1, r_ps1, i_ps1)
-
-                    allspec['gmag_o'][mt_ps1] = g_decals
-                    allspec['rmag_o'][mt_ps1] = r_decals
-                    allspec['imag_o'][mt_ps1] = i_decals
-                    allspec['gmag_err'][mt_ps1] = pans['gPSFMagErr'][idx_ps1[dcut_ps1]]
-                    allspec['rmag_err'][mt_ps1] = pans['rPSFMagErr'][idx_ps1[dcut_ps1]]
-                    allspec['imag_err'][mt_ps1] = pans['iPSFMagErr'][idx_ps1[dcut_ps1]]
-                    allspec['phot_source'][mt_ps1] = 'PS1_DR2'
+        allspec = ps1_stack_match(obj, allspec, rad, only_missing=True)
 
 
     #####################
@@ -1023,14 +1050,14 @@ def match_photometry(obj,allspec):
 
         allspec, Ar, Ag, Ai = get_ebv(allspec)
 
-        mt = foo[d2d < dm*u.arcsec]
-        allspec['rmag_o'][mt] = decaps['mean_mag_r'][idx[d2d < dm*u.arcsec]] - Ar[mt]
-        allspec['gmag_o'][mt] = decaps['mean_mag_g'][idx[d2d < dm*u.arcsec]] - Ag[mt]
+        mt = foo[d2d < rad]
+        allspec['rmag_o'][mt] = decaps['mean_mag_r'][idx[d2d < rad]] - Ar[mt]
+        allspec['gmag_o'][mt] = decaps['mean_mag_g'][idx[d2d < rad]] - Ag[mt]
         # i-band added 2026-09-02 (M. Geha): decaps_dr2.object has mean_mag_i
         # (confirmed present in the locally downloaded files, see the
         # Photometry/decaps/readme download query), but it was never read or
         # matched here -- decaps-sourced stars had no imag_o at all.
-        allspec['imag_o'][mt] = decaps['mean_mag_i'][idx[d2d < dm*u.arcsec]] - Ai[mt]
+        allspec['imag_o'][mt] = decaps['mean_mag_i'][idx[d2d < rad]] - Ai[mt]
         allspec['rmag_err'][mt] = 0.1
         allspec['gmag_err'][mt] = 0.1
         # No per-star mag error was downloaded for any band (see readme) --
@@ -1047,38 +1074,7 @@ def match_photometry(obj,allspec):
         # cascade (a gap-filler can only ever help stars nothing else
         # caught, so a tight error cut only costs completeness for free).
         # See research_log_2026-09-02.html.
-        ps1_file = DEIMOS_RAW + '/Photometry/PanS/PanS1_'+obj['Name2']+'.csv'
-        if _has_data(ps1_file):
-            pans = ascii.read(ps1_file)
-            mps1 = (pans['primaryDetection'] == 1) & (pans['raStack'] > -900) & \
-                   (pans['decStack'] >= -90) & (pans['decStack'] <= 90) & \
-                   (pans['gPSFMag'] > -900) & (pans['rPSFMag'] > -900) & (pans['iPSFMag'] > -900) & \
-                   (pans['gPSFMag'] < 28) & (pans['rPSFMag'] < 28) & (pans['iPSFMag'] < 28)
-            pans = pans[mps1]
-
-            if len(pans) > 0:
-                cpans_ps1 = SkyCoord(ra=pans['raStack']*u.degree, dec=pans['decStack']*u.degree)
-                idx_ps1, d2d_ps1, d3d_ps1 = cdeimos.match_to_catalog_sky(cpans_ps1)
-                foo_ps1 = np.arange(0, np.size(idx_ps1), 1)
-
-                still_missing = (allspec['gmag_o'] < 0) & (allspec['imag_o'] < 0)
-                dcut_ps1 = (d2d_ps1 < dm*u.arcsec) & still_missing
-                mt_ps1 = foo_ps1[dcut_ps1]
-
-                if len(mt_ps1) > 0:
-                    allspec, Ar_ps1, Ag_ps1, Ai_ps1 = get_ebv(allspec, ps1=1)
-                    g_ps1 = pans['gPSFMag'][idx_ps1[dcut_ps1]] - Ag_ps1[mt_ps1]
-                    r_ps1 = pans['rPSFMag'][idx_ps1[dcut_ps1]] - Ar_ps1[mt_ps1]
-                    i_ps1 = pans['iPSFMag'][idx_ps1[dcut_ps1]] - Ai_ps1[mt_ps1]
-                    g_decals, r_decals, i_decals = transform_ps12decals(g_ps1, r_ps1, i_ps1)
-
-                    allspec['gmag_o'][mt_ps1] = g_decals
-                    allspec['rmag_o'][mt_ps1] = r_decals
-                    allspec['imag_o'][mt_ps1] = i_decals
-                    allspec['gmag_err'][mt_ps1] = pans['gPSFMagErr'][idx_ps1[dcut_ps1]]
-                    allspec['rmag_err'][mt_ps1] = pans['rPSFMagErr'][idx_ps1[dcut_ps1]]
-                    allspec['imag_err'][mt_ps1] = pans['iPSFMagErr'][idx_ps1[dcut_ps1]]
-                    allspec['phot_source'][mt_ps1] = 'PS1_DR2'
+        allspec = ps1_stack_match(obj, allspec, rad, only_missing=True)
 
         allspec['phot_source'][mt] = 'decaps'
 
@@ -1087,46 +1083,11 @@ def match_photometry(obj,allspec):
     ## PANSTARRS DR2
     #  https://catalogs.mast.stsci.edu/
     if obj['Phot'] == 'PanS1':
-        file = DEIMOS_RAW + '/Photometry/PanS/PanS1_'+obj['Name2']+'.csv'
-        pans = ascii.read(file)
-        # mag<28 sanity cap added 2026-08-31 (M. Geha): a band can carry a real
-        # (non-sentinel), reasonable-looking error yet still be a spurious,
-        # physically implausible measurement -- found via And2, g=30.70 (way
-        # past PS1's own depth) alongside real r=18.86, i=16.69 for the same
-        # star, err_g=0.310 giving no other sign anything was wrong.
-        m=(pans['rPSFMag'] != -999) & (pans['gPSFMag'] != -999) & (pans['iPSFMag'] != -999) & \
-          (pans['rPSFMag'] < 28) & (pans['gPSFMag'] < 28) & (pans['iPSFMag'] < 28) & \
-          (pans['rPSFMagErr'] < 0.5)& (pans['gPSFMagErr'] < 0.5)
-        pans=pans[m]
-
-        cpans   = SkyCoord(ra=pans['raMean']*u.degree, dec=pans['decMean']*u.degree)
+        # PS1 DR2 STACK PRIMARY: same rule as every PS1 gap-filler (2026-10-23;
+        # was raMean/decMean, no primaryDetection cut, g,r err < 0.5, 2.25",
+        # tag 'PanS'). See ps1_stack_match().
+        allspec = ps1_stack_match(obj, allspec, rad, only_missing=False)
         cdeimos = SkyCoord(ra=allspec['RA']*u.degree, dec=allspec['DEC']*u.degree)
-
-        idx, d2d, d3d = cdeimos.match_to_catalog_sky(cpans)
-        foo = np.arange(0,np.size(idx),1)
-
-        # GET reddening -- PS1-native, deredden BEFORE transform to DECaLS
-        allspec, Ar, Ag, Ai = get_ebv(allspec, ps1=1)
-
-        # INCREASED TO 2" TO GET CENTRAL GLOBULAR CLUSTER MEMBERS
-        ds = 2.25
-        mt = foo[d2d < ds*u.arcsec]
-
-        # TRANSFORM TO DECALS (real measured (g-i)_PS1, dereddened first)
-        g_ps1 = pans['gPSFMag'][idx[d2d < ds*u.arcsec]] - Ag[mt]
-        r_ps1 = pans['rPSFMag'][idx[d2d < ds*u.arcsec]] - Ar[mt]
-        i_ps1 = pans['iPSFMag'][idx[d2d < ds*u.arcsec]] - Ai[mt]
-        g_decals, r_decals, i_decals = transform_ps12decals(g_ps1, r_ps1, i_ps1)
-
-        allspec['rmag_o'][mt] = r_decals
-        allspec['gmag_o'][mt] = g_decals
-        allspec['imag_o'][mt] = i_decals
-
-        allspec['rmag_err'][mt] = pans['rPSFMagErr'][idx[d2d < ds*u.arcsec]]
-        allspec['gmag_err'][mt] = pans['gPSFMagErr'][idx[d2d < ds*u.arcsec]]
-        allspec['imag_err'][mt] = pans['iPSFMagErr'][idx[d2d < ds*u.arcsec]]
-
-        allspec['phot_source'][mt] = 'PanS'
 
         # SDSS DR14 GAP-FILLER (2026-09-01, M. Geha): PanS1-primary objects
         # previously had no fallback at all -- found via And7, where 134/309
@@ -1154,8 +1115,8 @@ def match_photometry(obj,allspec):
             idx_sd, d2d_sd, d3d_sd = cdeimos.match_to_catalog_sky(csdss)
             foo_sd = np.arange(0, np.size(idx_sd), 1)
 
-            still_missing = (allspec['gmag_o'] < 0) & (allspec['imag_o'] < 0)
-            dcut_sd = (d2d_sd < ds*u.arcsec) & still_missing
+            still_missing = (allspec['gmag_o'] < 0)  # no g yet (2026-10-24; was no g and no i)
+            dcut_sd = (d2d_sd < rad) & still_missing
             mt_sd = foo_sd[dcut_sd]
 
             if len(mt_sd) > 0:
@@ -1211,17 +1172,17 @@ def match_photometry(obj,allspec):
             foo = np.arange(0,np.size(idx),1)
 
 
-            mt = foo[d2d < dm*u.arcsec]
-            g_sdss_dered = sdss['g'][idx[d2d < dm*u.arcsec]] - Ag[mt]
-            r_sdss_dered = sdss['r'][idx[d2d < dm*u.arcsec]] - Ar[mt]
-            i_sdss_dered = sdss['i'][idx[d2d < dm*u.arcsec]] - Ai[mt]
+            mt = foo[d2d < rad]
+            g_sdss_dered = sdss['g'][idx[d2d < rad]] - Ag[mt]
+            r_sdss_dered = sdss['r'][idx[d2d < rad]] - Ar[mt]
+            i_sdss_dered = sdss['i'][idx[d2d < rad]] - Ai[mt]
             g_decam, r_decam, i_decam = transform_sdss2decam_des(g_sdss_dered, r_sdss_dered, i_sdss_dered)
             allspec['imag_o'][mt] = i_decam
             allspec['rmag_o'][mt] = r_decam
             allspec['gmag_o'][mt] = g_decam
-            allspec['imag_err'][mt] = sdss['err_i'][idx[d2d < dm*u.arcsec]]
-            allspec['rmag_err'][mt] = sdss['err_r'][idx[d2d < dm*u.arcsec]]
-            allspec['gmag_err'][mt] = sdss['err_g'][idx[d2d < dm*u.arcsec]]
+            allspec['imag_err'][mt] = sdss['err_i'][idx[d2d < rad]]
+            allspec['rmag_err'][mt] = sdss['err_r'][idx[d2d < rad]]
+            allspec['gmag_err'][mt] = sdss['err_g'][idx[d2d < rad]]
             allspec['phot_source'][mt] = 'sdss'
 
 
@@ -1245,42 +1206,7 @@ def match_photometry(obj,allspec):
         # (after the PAndAS override, see below). No error cut on either
         # gap-filler stage -- see the sdss_dr14 gap-filler comment
         # history below and research_log_2026-08-31.html.
-        ps1_file = DEIMOS_RAW + '/Photometry/PanS/PanS1_'+obj['Name2']+'.csv'
-        if _has_data(ps1_file):
-            pans = ascii.read(ps1_file)
-            m = (pans['primaryDetection'] == 1) & (pans['raStack'] > -900) & \
-                (pans['decStack'] >= -90) & (pans['decStack'] <= 90) & \
-                (pans['gPSFMag'] > -900) & (pans['rPSFMag'] > -900) & (pans['iPSFMag'] > -900) & \
-                (pans['gPSFMag'] < 28) & (pans['rPSFMag'] < 28) & (pans['iPSFMag'] < 28)
-            pans = pans[m]
-
-            if len(pans) > 0:
-                cpans   = SkyCoord(ra=pans['raStack']*u.degree, dec=pans['decStack']*u.degree)
-                cdeimos = SkyCoord(ra=allspec['RA']*u.degree, dec=allspec['DEC']*u.degree)
-                idx, d2d, d3d = cdeimos.match_to_catalog_sky(cpans)
-                foo = np.arange(0, np.size(idx), 1)
-
-                still_missing = (allspec['gmag_o'] < 0) & (allspec['imag_o'] < 0)
-                dcut = (d2d < dm*u.arcsec) & still_missing
-                mt = foo[dcut]
-
-                if len(mt) > 0:
-                    allspec, Ar_ps1, Ag_ps1, Ai_ps1 = get_ebv(allspec, ps1=1)
-                    g_ps1 = pans['gPSFMag'][idx[dcut]] - Ag_ps1[mt]
-                    r_ps1 = pans['rPSFMag'][idx[dcut]] - Ar_ps1[mt]
-                    i_ps1 = pans['iPSFMag'][idx[dcut]] - Ai_ps1[mt]
-                    g_decals, r_decals, i_decals = transform_ps12decals(g_ps1, r_ps1, i_ps1)
-
-                    allspec['imag_o'][mt] = i_decals
-                    allspec['rmag_o'][mt] = r_decals
-                    allspec['gmag_o'][mt] = g_decals
-                    allspec['imag_err'][mt] = pans['iPSFMagErr'][idx[dcut]]
-                    allspec['rmag_err'][mt] = pans['rPSFMagErr'][idx[dcut]]
-                    allspec['gmag_err'][mt] = pans['gPSFMagErr'][idx[dcut]]
-                    # 7-char tag to fit the fixed-width phot_source column
-                    # without truncating (same class of bug as the earlier
-                    # 'PanS1_stack'->'PanS1_s' truncation).
-                    allspec['phot_source'][mt] = 'PS1_DR2'
+        allspec = ps1_stack_match(obj, allspec, rad, only_missing=True)
 
         sdss_file = DEIMOS_RAW + '/Photometry/sdss_dr14/sdss_dr14_'+obj['Name2']+'.fits'
         if _has_data(sdss_file):
@@ -1311,8 +1237,8 @@ def match_photometry(obj,allspec):
             idx, d2d, d3d = cdeimos.match_to_catalog_sky(csdss)
             foo = np.arange(0,np.size(idx),1)
 
-            still_missing = (allspec['gmag_o'] < 0) & (allspec['imag_o'] < 0)
-            dcut = (d2d < dm*u.arcsec) & still_missing
+            still_missing = (allspec['gmag_o'] < 0)  # no g yet (2026-10-24; was no g and no i)
+            dcut = (d2d < rad) & still_missing
             mt = foo[dcut]
 
             if len(mt) > 0:
@@ -1360,21 +1286,21 @@ def match_photometry(obj,allspec):
         idx, d2d, d3d = cdeimos.match_to_catalog_sky(cpandas)  
         foo = np.arange(0,np.size(idx),1)
 
-        mt = foo[d2d < dm*u.arcsec]
+        mt = foo[d2d < rad]
 
         # Deredden natively, then apply our own g,i fits (2026-08-25,
         # research_log_2026-08-25.html): g needs only a flat zero-point
         # offset (a fitted color term made things worse); i has a real
         # cubic color term, fit against SDSS-transformed-to-DR11 i since
         # DR11 has no real i coverage in the PANDAS (M31/M33) footprint.
-        g_pandas_dered = pandas['gmag'][idx[d2d < dm*u.arcsec]] - Ag[mt]
-        i_pandas_dered = pandas['imag'][idx[d2d < dm*u.arcsec]] - Ai[mt]
+        g_pandas_dered = pandas['gmag'][idx[d2d < rad]] - Ag[mt]
+        i_pandas_dered = pandas['imag'][idx[d2d < rad]] - Ai[mt]
         gi_pandas = g_pandas_dered - i_pandas_dered
 
         allspec['gmag_o'][mt] = g_pandas_dered + 0.023
         allspec['imag_o'][mt] = i_pandas_dered - (0.00797 - 0.02110*gi_pandas - 0.00936*gi_pandas**2 - 0.00589*gi_pandas**3)
-        allspec['imag_err'][mt] = np.sqrt(pandas['imag_err'][idx[d2d < dm*u.arcsec]]**2 + 0.05**2)
-        allspec['gmag_err'][mt] = np.sqrt(pandas['gmag_err'][idx[d2d < dm*u.arcsec]]**2 + 0.05**2)
+        allspec['imag_err'][mt] = np.sqrt(pandas['imag_err'][idx[d2d < rad]]**2 + 0.05**2)
+        allspec['gmag_err'][mt] = np.sqrt(pandas['gmag_err'][idx[d2d < rad]]**2 + 0.05**2)
         allspec['phot_source'][mt] = 'pandas'
 
         # PANDAS has no r-band; borrow real r from DR11 (preferred) or
@@ -1415,8 +1341,8 @@ def match_photometry(obj,allspec):
                 idx, d2d, d3d = cdeimos.match_to_catalog_sky(cdr11)
                 foo = np.arange(0, np.size(idx), 1)
 
-                still_missing = (allspec['gmag_o'] < 0) & (allspec['imag_o'] < 0)
-                dcut = (d2d < dm*u.arcsec) & still_missing
+                still_missing = (allspec['gmag_o'] < 0)  # no g yet (2026-10-24; was no g and no i)
+                dcut = (d2d < rad) & still_missing
                 mt_dr11 = foo[dcut]
 
                 if len(mt_dr11) > 0:
@@ -1483,7 +1409,7 @@ def match_photometry(obj,allspec):
             missing_i = allspec['imag_o'] < 0
             was_fully_missing = missing_g & missing_i
             still_missing = missing_g | missing_i
-            dcut = (d2d < dm_gaia*u.arcsec) & still_missing
+            dcut = (d2d < rad_gaia) & still_missing
             mt_gaia = foo[dcut]
 
             if len(mt_gaia) > 0:
@@ -1526,6 +1452,15 @@ def match_photometry(obj,allspec):
                     allspec['phot_source'][fully_missing_and_matched] = 'gaiafit'
 
 
+    # g WITH ERROR >= 1 mag COUNTS AS NO g (2026-10-24, M. Geha): the CMD
+    # test already ignored such g (usable band = 0 < err < 1), giving those
+    # stars a free CMD pass while m_nophot (g < 0) still counted them as
+    # having photometry -- e.g. 10 And32 members never CMD-tested. Now they
+    # are r,i (or r) only: no CMD test, no membership, M_V from r.
+    m_bad_g = (allspec['gmag_o'] > 0) & (allspec['gmag_err'] >= 1)
+    allspec['gmag_o'][m_bad_g]   = -999.
+    allspec['gmag_err'][m_bad_g] = -999.
+
     # REMOVE SERENDIP STARS WITHOUT PHOTOMETRY IN ANY BAND (2026-08-25,
     # M. Geha -- was r-band only, which started dropping serendips that
     # have real g,i but no r now that PANDAS r-band is genuinely missing
@@ -1538,7 +1473,7 @@ def match_photometry(obj,allspec):
 
     # DETERMINE MV AND CONVERT CAT -> FEH
     m_miss_star = (allspec['rmag_o'] < 0)  & (allspec['v_err'] > 0)
-    print('PHOT: Matched {} stars, missing {} star targets'.format(np.size(mt),np.sum(m_miss_star)))
+    print('PHOT: Matched {} stars, missing {} star targets'.format(np.sum(allspec['gmag_o'] > 0),np.sum(m_miss_star)))
 
     allspec = calc_rproj(allspec,obj)
     allspec = calc_MV_star(allspec,obj)
