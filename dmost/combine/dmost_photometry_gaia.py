@@ -806,13 +806,13 @@ def match_photometry(obj,allspec):
         ls_dr11.rename_column('dered_mag_r', 'rmag')
         ls_dr11.rename_column('dered_mag_i', 'imag')
 
-        # REPLACE INF VALUES
-        m = np.isfinite(ls_dr11['gmag'])
-        ls_dr11['gmag'][~m] = -999.0
-        m = np.isfinite(ls_dr11['rmag'])
-        ls_dr11['rmag'][~m] = -999.0
-        m = np.isfinite(ls_dr11['imag'])
-        ls_dr11['imag'][~m] = -999.0
+        # REPLACE MISSING VALUES: inf, AND (2026-10-24) mag <= 0 or zero
+        # inverse variance -- northern (BASS/MzLS, no i filter) rows store
+        # dered_mag_i = 0 with flux_ivar_i = 0, which passed the old
+        # isfinite-only check and became imag_o = 0.0 with a 0.02 error.
+        for b in 'gri':
+            m = np.isfinite(ls_dr11[b+'mag']) & (ls_dr11[b+'mag'] > 0) & (ls_dr11['flux_ivar_'+b] > 0)
+            ls_dr11[b+'mag'][~m] = -999.0
 
 
         # NO DEIMOS SOURCES THIS FAINT, CUT TO REDUCE MIS-MATCHING
@@ -851,6 +851,8 @@ def match_photometry(obj,allspec):
         allspec['gmag_err'][mt] = legacy_mag_err(ls_dr11['flux_g'][idx[d2d < rad]] , ls_dr11['flux_ivar_g'][idx[d2d < rad]] )
         allspec['rmag_err'][mt] = legacy_mag_err(ls_dr11['flux_r'][idx[d2d < rad]] , ls_dr11['flux_ivar_r'][idx[d2d < rad]] )
         allspec['imag_err'][mt] = legacy_mag_err(ls_dr11['flux_i'][idx[d2d < rad]] , ls_dr11['flux_ivar_i'][idx[d2d < rad]] )
+        for b in 'gri':
+            allspec[b+'mag_err'][mt[allspec[b+'mag_o'][mt] < 0]] = -999.0
 
         allspec['phot_source'][mt] = 'ls_dr11'
         allspec['phot_type'][mt] = ls_dr11['type'][idx[d2d < rad]]
@@ -1408,7 +1410,14 @@ def match_photometry(obj,allspec):
             missing_g = allspec['gmag_o'] < 0
             missing_i = allspec['imag_o'] < 0
             was_fully_missing = missing_g & missing_i
-            still_missing = missing_g | missing_i
+            # ONLY STARS WITH NO USABLE COLOUR (2026-10-24): g plus r or i, or r
+            # plus i, counts as a colour (as dmost_membership.has_colour). Was
+            # missing g or missing i, which would add a Gaia-estimated i (err
+            # 0.22) to every northern DR11 g,r star once their missing i became
+            # -999 instead of 0.0 -- a weaker g-i test that max(P_gr, P_gi)
+            # would let override a real g-r rejection.
+            hg_, hr_, hi_ = (allspec[b+'mag_o'] > 0 for b in 'gri')
+            still_missing = ~((hg_ & (hr_ | hi_)) | (hr_ & hi_))
             dcut = (d2d < rad_gaia) & still_missing
             mt_gaia = foo[dcut]
 
