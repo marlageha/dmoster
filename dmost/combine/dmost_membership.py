@@ -149,6 +149,16 @@ CMD_EXTRA_TRACKS = {}   # IC10's 50+100 Myr tracks (iso_decam_t50-100myr_mh-0.5.
 # IC10 (2026-09-26, M. Geha): members are young supergiants/AGB at b = -3 deg where the MW
 # disk foreground overlaps them in the CMD; no isochrone region separates them.
 CMD_SKIP = {'IC10'}
+# r-i test (stars with r,i but no g) skipped: Ter5's E(B-V)~2.3 makes its dereddened,
+# PS1->DECam-transformed r-i unreliable (the test rejected 84/105 such stars). These
+# stars keep the untested pass Ter5 had before the r-i test (2026-10-24).
+CMD_RI_SKIP = {'Ter5'}
+# r-i cap for r,i-only stars: rejected if (r-i) - 2 sigma(r-i) > CMD_RI_MAX. Removes red
+# outliers the wide-[M/H] band admits (metal-rich tracks reach r-i ~1-2.4 at the RGB tip).
+# PARSEC 12 Gyr RGB at M_i = -2 has r-i <= 0.50 for [M/H] <= -0.3 and 0.66 at -0.1; brighter,
+# redder tip stars almost always have g. (A per-object cap from stars with g failed: their
+# r-i is unreliable where r is borrowed from a shallower catalog, e.g. PAndAS systems.)
+CMD_RI_MAX = 0.7
 # pm_min floor (mas/yr) with no radius/luminosity relaxation. IC10: 0.5 rejects 55/68 velocity-selected
 # foreground stars with Gaia PMs (was 39) and 9/32 velocity-core stars (was 6).
 PM_TIGHT = {'IC10': 0.5}
@@ -210,6 +220,26 @@ def _cmd_blue_tracks(dist, fname=CMD_BLUE_ISO, labels=CMD_BLUE_LABELS):
          ((np.asarray(iso['rmag']) + dmod < CMD_BLUE_MAGFAINT) | (np.asarray(iso['imag']) + dmod < CMD_BLUE_MAGFAINT)))
     return (np.asarray(iso['rmag'][s]) + dmod, np.asarray(iso['gmag'][s] - iso['rmag'][s]),
             np.asarray(iso['imag'][s]) + dmod, np.asarray(iso['gmag'][s] - iso['imag'][s]))
+
+
+def _cmd_ri_tracks(iso, grid, dist, mh_list):
+    """(i, r-i) of the band tracks -- same phases as _cmd_gi_tracks."""
+    dmod = 5.*np.log10(dist*1e3) - 5.
+    i_all, ri_all = [], []
+    for mh in mh_list:
+        s = (iso['MH'] == grid[np.argmin(np.abs(grid - mh))]) & np.isin(iso['label'], [1, 2, 3, 4]) & (iso['rmag'] < 25)
+        i_all.append(np.asarray(iso['imag'][s]) + dmod)
+        ri_all.append(np.asarray(iso['rmag'][s] - iso['imag'][s]))
+    return np.concatenate(i_all), np.concatenate(ri_all)
+
+
+def _cmd_blue_ri(dist, fname=CMD_BLUE_ISO, labels=CMD_BLUE_LABELS):
+    """(i, r-i) of an extra track, same selection as _cmd_blue_tracks."""
+    iso  = ascii.read(DEIMOS_RAW+'/Photometry/isochrones/'+fname, header_start=13)
+    dmod = 5.*np.log10(dist*1e3) - 5.
+    s = (np.isin(iso['label'], labels) &
+         ((np.asarray(iso['rmag']) + dmod < CMD_BLUE_MAGFAINT) | (np.asarray(iso['imag']) + dmod < CMD_BLUE_MAGFAINT)))
+    return np.asarray(iso['imag'][s]) + dmod, np.asarray(iso['rmag'][s] - iso['imag'][s])
 
 
 def _cmd_gr_tracks(dist, mh_list):
@@ -274,7 +304,23 @@ def membership_CMD(alldata, this_obj, cmd_min=None):
         i_iso, gi_iso = _cmd_gi_tracks(iso, grid, this_obj['Dist_kpc'], mh_list)
         p_gi[m] = _cmd_prob(i[m], (g - i)[m], ge[m], ie[m], i_iso, gi_iso, floor)
 
-    Pmem_cmd = np.fmax(p_gr, p_gi)
+    # NO g, BUT r AND i (2026-10-24, M. Geha): i vs r-i test on the same band
+    # tracks. r-i barely separates RGB metallicities, so this is weaker than
+    # the g-based tests, but it rejects stars far off the giant branch (e.g.
+    # red M dwarfs). Stars with a single band stay untested (m_nophot).
+    p_ri = np.full(n, np.nan)
+    m_ri = ~hg & hr & hi
+    if this_obj['Name2'] in CMD_RI_SKIP:
+        m_ri[:] = False
+    ri_max = np.nan
+    if np.any(m_ri):
+        i_iso, ri_iso = _cmd_ri_tracks(iso, grid, this_obj['Dist_kpc'], mh_list)
+        p_ri[m_ri] = _cmd_prob(i[m_ri], (r - i)[m_ri], re[m_ri], ie[m_ri], i_iso, ri_iso, floor)
+        ri_max = CMD_RI_MAX
+        too_red = ((r - i) - 2*np.sqrt(re**2 + ie**2)) > ri_max
+        p_ri[m_ri & too_red] = 0.
+
+    Pmem_cmd = np.fmax(np.fmax(p_gr, p_gi), p_ri)
 
     for fname, labels in cmd_extra_tracks(this_obj['Name2']):
         rb, grb, ib, gib = _cmd_blue_tracks(this_obj['Dist_kpc'], fname, labels)
@@ -285,14 +331,20 @@ def membership_CMD(alldata, this_obj, cmd_min=None):
         m = hg & hi
         if np.any(m):
             pb_gi[m] = _cmd_prob(i[m], (g - i)[m], ge[m], ie[m], ib, gib, floor)
-        Pmem_cmd = np.fmax(Pmem_cmd, np.fmax(pb_gr, pb_gi))
+        pb_ri = np.full(n, np.nan)
+        if np.any(m_ri):
+            ib2, rib = _cmd_blue_ri(this_obj['Dist_kpc'], fname, labels)
+            pb_ri[m_ri] = _cmd_prob(i[m_ri], (r - i)[m_ri], re[m_ri], ie[m_ri], ib2, rib, floor)
+            pb_ri[m_ri & too_red] = 0.
+        Pmem_cmd = np.fmax(Pmem_cmd, np.fmax(np.fmax(pb_gr, pb_gi), pb_ri))
 
     Pmem_cmd[~np.isfinite(Pmem_cmd)] = 1.
 
-    print('{} CMD band [M/H] {:+.2f}..{:+.2f} (sigma_int={}), floor {:.2f}{}'.format(
+    print('{} CMD band [M/H] {:+.2f}..{:+.2f} (sigma_int={}), floor {:.2f}{}{}'.format(
           this_obj['Name2'], np.min(mh_list), np.max(mh_list),
           'nan' if not np.isfinite(sig) else '{:.2f}'.format(sig), floor,
-          ''.join(' + ' + f for f, _ in cmd_extra_tracks(this_obj['Name2']))))
+          ''.join(' + ' + f for f, _ in cmd_extra_tracks(this_obj['Name2'])),
+          '' if not np.any(m_ri) else ', r-i test {} stars ({} too red)'.format(int(np.sum(m_ri)), int(np.sum(m_ri & too_red)))))
     return Pmem_cmd
 
 
@@ -686,13 +738,19 @@ def special_flowers(this_obj,alldata,Pmem,m_nophot):
 
 
 ######################################################
+def has_colour(alldata):
+    """True where a star has a usable colour: g plus r or i, or r plus i."""
+    g, r, i = (np.asarray(alldata[b+'mag_o'], float) > 0 for b in 'gri')
+    return (g & (r | i)) | (r & i)
+
+
 def flag_good_data(alldata):
 
     m_err = (alldata['v_err'] > 15) | (alldata['v_err'] <= 0)
 
     # REMOVE SERENDIPS THAT DON"T PASS STRICTER QUALITY CUTS
     m_ser1 = (alldata['objname'] == 'SERENDIP') & (alldata['v_chi2'] > 50) & (alldata['SN'] < 50) 
-    m_ser2 = (alldata['objname'] == 'SERENDIP') & ((alldata['gmag_o'] < 0) | ((alldata['rmag_o'] < 0) & (alldata['imag_o'] < 0)))
+    m_ser2 = (alldata['objname'] == 'SERENDIP') & ~has_colour(alldata)
 
     flag_poor = m_err | m_ser1 | m_ser2
     alldata['Pmem'][flag_poor] = 0
@@ -743,9 +801,10 @@ def find_members(alldata,this_obj):
 
 
     # BINARY MEMBERSHIP THRESHOLD
-    # REMOVE STARS WITH NO PHOTOEMTRY: NEED g PLUS r OR i (2026-10-23 --
-    # was g AND r, which dropped PAndAS stars with g,i but no r)
-    m_nophot       = (alldata['gmag_o'] <0) | ((alldata['rmag_o'] <0) & (alldata['imag_o'] <0))
+    # REMOVE STARS WITH NO PHOTOEMTRY: NEED A COLOUR -- g PLUS r OR i
+    # (2026-10-23; was g AND r, which dropped PAndAS g,i stars), OR r AND i
+    # with no g (2026-10-24, tested on i vs r-i). Single-band stars excluded.
+    m_nophot       = ~has_colour(alldata)
 
 
 
