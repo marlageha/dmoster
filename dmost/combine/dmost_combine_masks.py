@@ -17,9 +17,16 @@ from scipy import stats
 # CAT_SYS_FLOOR^2). Calibrated from cross-mask repeat-star pairs (dynesty
 # joint-mixture fit, density-weighted MLE, and a binned cross-check all
 # agree within noise; CaT_GL_syserr_Feh/research_log_2026-08-27.html,
-# rechecked on the full Stage 1/Stage 2 database 2026-08-28).
-CAT_SYS_MULT  = 1.7
-CAT_SYS_FLOOR = 0.07
+# rechecked on the full Stage 1/Stage 2 database 2026-08-28; updated
+# 2026-10-28 to 1.66/0.06 after the in-band EW rerun, M_V<3.05 pairs,
+# binned fit 1.68/0.064 full, 1.68/0.059 unique; dynesty 1.71/0.067).
+CAT_SYS_MULT  = 1.66
+CAT_SYS_FLOOR = 0.06
+
+# EW3-COLLAPSE FLAG (see read_dmost_files): reject a slit's CaT if EW3 < RATIO*EW2
+# while EW2 is detected at > EW2_SNR sigma
+EW3_COLLAPSE_RATIO   = 0.3
+EW3_COLLAPSE_EW2_SNR = 3.0
 
 
 
@@ -496,6 +503,22 @@ def read_dmost_files(masklist):
 
             # 
             slits = set_v_chi2(slits)
+
+            # EW3-COLLAPSE FLAG (2026-10-26): EW3 FAR BELOW ITS EW2-CONDITIONED
+            # RATIO PRIOR (EXPECTED 0.777*EW2) WHILE EW2 IS CLEARLY DETECTED.
+            # ALL 37 SUCH SLITS AT M_V<4 IN THE 2026-09-16 DATABASE ARE STAGE 2
+            # FITS OF BAD DATA IN THE EW3 WINDOW (SPIKES / SKY RESIDUALS / RED-END
+            # NOISE), PASCHEN-DOMINATED TURNOFF STARS, NON-CaT SPECTRA, OR
+            # STRETCHED WAVELENGTH SOLUTIONS WHERE THE POSTERIOR-MEDIAN EW3 MISSES
+            # A REAL LINE (L2E/C-2-100) -- THE REPORTED CaT EW IS UNRELIABLE IN
+            # ALL OF THEM. SLITS WHOSE EW3 IS ANALYTICALLY SUBSTITUTED (NO
+            # COVERAGE, cat_ew_flag>0) ARE EXEMPT.
+            w2, w2err, w3 = slits['cat_all'][:,1], slits['cat_all_err'][:,1], slits['cat_all'][:,2]
+            m_ew3 = (slits['cat_err'] > 0) & (slits['cat_ew_flag'] == 0) & (w2err > 0) & \
+                    (w2/np.where(w2err > 0, w2err, 1.) > EW3_COLLAPSE_EW2_SNR) & (w3 < EW3_COLLAPSE_RATIO*w2)
+            if np.any(m_ew3):
+                print('{}: EW3-collapse flag on {} slits'.format(msk['MaskName'], np.sum(m_ew3)))
+                slits['cat_err'][m_ew3] = -999.
 
 
             # KEEP ONLY MASK AVERAGED QUANTITIES

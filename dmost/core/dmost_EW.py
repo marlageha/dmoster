@@ -416,6 +416,7 @@ def calc_all_EW(data_dir, slits, mask, arg, pdf, rng):
 
         slits['cat'][arg]             = result['cat']
         slits['cat_err'][arg]         = result['cat_err']
+        slits['cat_tot'][arg]         = result['cat_tot']   # TO-INFINITY TOTAL; 'cat' IS IN-BAND (2026-10-26)
         slits['cat_chi2'][arg]        = CaT_chi2
         slits['cat_theta'][arg]       = theta14
         slits['cat_all'][arg]         = result['ew']
@@ -519,7 +520,7 @@ def run_coadd_EW(data_dir, slits, mask):
                           ('naI', -999.), ('naI_err', -999.), ('naI_err_rand', -999.)]:
         if col not in slits.colnames:
             slits[col] = default
-    for col in ['cat', 'cat_err', 'cat_chi2', 'cat_f_acc', 'cat_converge', 'cat_good',
+    for col in ['cat', 'cat_err', 'cat_tot', 'cat_chi2', 'cat_f_acc', 'cat_converge', 'cat_good',
                 'cat_chi2_flag', 'cat_adapt_stage', 'cat_ew_flag']:
         if col not in slits.colnames:
             slits[col] = -999.

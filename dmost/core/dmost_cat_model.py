@@ -1,6 +1,7 @@
 import numpy as np
 import emcee
 from scipy.optimize import curve_fit
+from scipy.special import erf
 
 from dmost import dmost_EW, dmost_coadd_emcee
 
@@ -496,9 +497,11 @@ def fit_decoupled_stage(wvl, spec, ivar, mw1, mw23, center_margin=1.0, max_n=300
     theta_best = chain[np.argmax(lnprob_chain)]
     p1,p2,p3,dg1,dg3,ds1,p4,p5,p6,p7,p8,p9 = theta_best
 
-    EW1 = chain[:,6] + chain[:,9]
-    EW2 = chain[:,7] + chain[:,10]
-    EW3 = chain[:,8] + chain[:,11]
+    # REPORTED EWs ARE IN-BAND (SEE inband_ews); cat_tot KEEPS THE
+    # TO-INFINITY TOTAL FOR THE STAGE 2 TRIGGERS AND FOR REFERENCE
+    EW1, EW2, EW3 = inband_ews(chain[:,0], chain[:,1], chain[:,2], chain[:,3], chain[:,4], chain[:,5],
+                               (chain[:,6], chain[:,7], chain[:,8]), (chain[:,9], chain[:,10], chain[:,11]))
+    EWtot = chain[:,6:12].sum(axis=1)
 
     theta13 = np.array([1.0,p1,p2,p3,dg1,dg3,p4,p5,p6,p7,p8,p9,ds1])
     global P2_FIXED, P3_FIXED
@@ -508,7 +511,7 @@ def fit_decoupled_stage(wvl, spec, ivar, mw1, mw23, center_margin=1.0, max_n=300
 
     return {
         'theta_med': theta_best, 'theta13': theta13, 'p2_fixed': p2, 'p3_fixed': p3,
-        'cat': pct_err(EW1+EW2+EW3),
+        'cat': pct_err(EW1+EW2+EW3), 'cat_tot': pct_err(EWtot),
         'ew1': pct_err(EW1), 'ew2': pct_err(EW2), 'ew3': pct_err(EW3),
         'facc': facc, 'convg': convg, 'burnin': burnin,
         'fit': fit, 'chi2': chi2,
@@ -569,6 +572,43 @@ EW1_WIN = (8484., 8513.)
 EW2_WIN = (8522., 8562.)
 EW3_WIN = (8642., 8682.)
 MIN_LINE_COVERAGE = 0.90
+
+
+########################################################################
+# IN-BAND EQUIVALENT WIDTHS -- ADOPTED 2026-10-26. The profile amplitudes
+# (p4..p9) are AREAS OF UNIT-AREA PROFILES, i.e. each line's EW integrated
+# to infinity. Navabi et al. (2026), whose calibration we apply, instead
+# integrate each line's fitted profile only over its Cenarro (2001) line
+# bandpass (cat_pipeline line_fitters.py: Newton-Cotes over the band's
+# pixels). The Lorentzian wings outside the band are ~1-3% of the CaT EW,
+# largest at high S/N and high EW (~0.03-0.05 dex in [Fe/H]). Reported
+# EWs are now the in-band area, evaluated analytically per posterior
+# sample: EW_i = W_G,i * f_G,i + W_L,i * f_L,i, where f is the fraction
+# of each unit-area component inside the line's own band (the
+# continuum limit of Navabi's pixel integration). Only the REPORTED EWs
+# change -- the model, likelihood, priors and Stage 2 triggers still use
+# the total (to-infinity) areas, so fits/escalations are unchanged.
+########################################################################
+CAT_BANDS = (EW1_WIN, EW2_WIN, EW3_WIN)
+
+
+def _inband_gauss(c, s, lo, hi):
+    return 0.5*(erf((hi-c)/(np.sqrt(2.)*s)) - erf((lo-c)/(np.sqrt(2.)*s)))
+
+
+def _inband_lorentz(c, gamma, lo, hi):
+    # gamma = FWHM
+    return (np.arctan(2.*(hi-c)/gamma) - np.arctan(2.*(lo-c)/gamma))/np.pi
+
+
+def inband_ews(p1, p2, p3, dg1, dg3, ds1, WG, WL, d1=0., d3=0.):
+    '''In-band EW of each CaT line (arrays broadcast over posterior samples).
+    WG, WL = (p4,p5,p6), (p7,p8,p9). d1/d3 are Stage 2's free center offsets.'''
+    c = (p1*R1 + d1, p1, p1*R3 + d3)
+    s = (p2*np.exp(ds1), p2, p2)
+    gm = (p3*np.exp(dg1), p3, p3*np.exp(dg3))
+    return [WG[i]*_inband_gauss(c[i], s[i], *CAT_BANDS[i]) +
+            WL[i]*_inband_lorentz(c[i], gm[i], *CAT_BANDS[i]) for i in range(3)]
 
 
 def _line_coverage_frac(nwave, nivar, wlo, whi):
@@ -780,11 +820,19 @@ def run_emcee_reduced(wvl, spec, ivar, mw, missing1, missing3, p2_fixed, p3_fixe
     chain = sampler.chain[:, burnin:, :].reshape((-1, ndim))
 
     idx = {n: i for i, n in enumerate(active)}
-    EW2 = chain[:, idx['p5']] + chain[:, idx['p8']]
-    EW1 = (chain[:, idx['p4']] + chain[:, idx['p7']] if 'p4' in idx
-           else FLAT_EW1_OVER_EW2*EW2 + np.random.normal(0.0, EW1_SCATTER, size=EW2.shape))
-    EW3 = (chain[:, idx['p6']] + chain[:, idx['p9']] if 'p6' in idx
-           else FLAT_EW3_OVER_EW2*EW2 + np.random.normal(0.0, EW3_SCATTER, size=EW2.shape))
+    col = lambda n: chain[:, idx[n]] if n in idx else np.zeros(len(chain))
+    # PRESENT LINES: IN-BAND EW (SEE inband_ews); A MISSING LINE'S DEPTHS ARE
+    # ZERO HERE AND ITS EW IS SUBSTITUTED BELOW FROM THE IN-BAND EW2
+    EW1, EW2, EW3 = inband_ews(col('p1'), P2_FIXED, P3_FIXED, col('dg1'), col('dg3'), col('ds1'),
+                               (col('p4'), col('p5'), col('p6')), (col('p7'), col('p8'), col('p9')))
+    EW2tot = col('p5') + col('p8')
+    EW1tot, EW3tot = col('p4') + col('p7'), col('p6') + col('p9')
+    if 'p4' not in idx:
+        z = np.random.normal(0.0, EW1_SCATTER, size=EW2.shape)
+        EW1, EW1tot = FLAT_EW1_OVER_EW2*EW2 + z, FLAT_EW1_OVER_EW2*EW2tot + z
+    if 'p6' not in idx:
+        z = np.random.normal(0.0, EW3_SCATTER, size=EW2.shape)
+        EW3, EW3tot = FLAT_EW3_OVER_EW2*EW2 + z, FLAT_EW3_OVER_EW2*EW2tot + z
 
     theta_med = np.median(chain, axis=0)
     fit  = CaT_GL_gvary_reduced(wvl, active, *theta_med)
@@ -792,7 +840,7 @@ def run_emcee_reduced(wvl, spec, ivar, mw, missing1, missing3, p2_fixed, p3_fixe
 
     return {
         'theta_med': theta_med, 'active': active, 'p2_fixed': p2_fixed, 'p3_fixed': p3_fixed,
-        'cat': pct_err(EW1+EW2+EW3),
+        'cat': pct_err(EW1+EW2+EW3), 'cat_tot': pct_err(EW1tot+EW2tot+EW3tot),
         'ew1': pct_err(EW1), 'ew2': pct_err(EW2), 'ew3': pct_err(EW3),
         'facc': facc, 'convg': convg, 'burnin': burnin,
         'fit': fit, 'chi2': chi2,

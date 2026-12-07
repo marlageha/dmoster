@@ -191,6 +191,7 @@ def create_slits(nslits,nexp):
            # EQUIVALENT WIDTHS FROM COADD1D FILES
             filled_column('cat',-999.,nslits),
             filled_column('cat_err',-999.,nslits),
+            filled_column('cat_tot',-999.,nslits),   # CaT EW INTEGRATED TO INFINITY; 'cat' IS THE IN-BAND (CENARRO 2001) VALUE
             filled_column('cat_all',-999.*np.ones(3),nslits),
             filled_column('cat_all_err',-999.*np.ones(3),nslits),
             filled_column('cat_theta',-999.*np.ones(14),nslits),   # POSTERIOR MEDIAN OF THE ADAPTIVE GL-gvary FIT -- LETS QA REBUILD THE EXACT PRODUCTION FIT CURVE WITHOUT RE-FITTING. 14 SLOTS: STAGE 0/A USE 13 (DECOUPLED-WIDTH MODEL), STAGE B USES ALL 14 (FREE CENTERS ADDED)

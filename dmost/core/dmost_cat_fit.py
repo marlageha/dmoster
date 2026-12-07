@@ -307,21 +307,26 @@ def fit_stage2(nwave, nspec, nivar, mw1, mw23, max_n=3000, center_margin=None,
     lnprob_chain = sampler.lnprobability[:, burnin:].reshape(-1)
 
     theta_best = chain[np.argmax(lnprob_chain)]
-    EW1 = chain[:,6] + chain[:,9]
-    EW2 = chain[:,7] + chain[:,10]
-    EW3 = chain[:,8] + chain[:,11]
+    # REPORTED EWs ARE IN-BAND, AT EACH LINE'S OWN (FREE) CENTER -- SEE
+    # dmost_cat_model.inband_ews; cat_tot IS THE TO-INFINITY TOTAL
+    EW1, EW2, EW3 = g.inband_ews(chain[:,0], chain[:,1], chain[:,2], chain[:,3], chain[:,4], chain[:,5],
+                                 (chain[:,6], chain[:,7], chain[:,8]), (chain[:,9], chain[:,10], chain[:,11]),
+                                 d1=chain[:,12], d3=chain[:,13])
+    EW1tot, EW2tot, EW3tot = chain[:,6] + chain[:,9], chain[:,7] + chain[:,10], chain[:,8] + chain[:,11]
 
     if missing1:
-        EW1 = g.FLAT_EW1_OVER_EW2*EW2 + np.random.normal(0.0, g.EW1_SCATTER, size=EW2.shape)
+        z = np.random.normal(0.0, g.EW1_SCATTER, size=EW2.shape)
+        EW1, EW1tot = g.FLAT_EW1_OVER_EW2*EW2 + z, g.FLAT_EW1_OVER_EW2*EW2tot + z
     if missing3:
-        EW3 = g.FLAT_EW3_OVER_EW2*EW2 + np.random.normal(0.0, g.EW3_SCATTER, size=EW2.shape)
+        z = np.random.normal(0.0, g.EW3_SCATTER, size=EW2.shape)
+        EW3, EW3tot = g.FLAT_EW3_OVER_EW2*EW2 + z, g.FLAT_EW3_OVER_EW2*EW2tot + z
 
     fit  = CaT_GL_gvary_decoupled_freecenters(nwave, *theta_best)
     chi2 = dmost_EW.calc_chi2_ew(nwave, nspec, nivar, mw, fit)
 
     return {
         'theta_best': theta_best, 'p2': theta_best[1], 'p3': theta_best[2],
-        'cat': g.pct_err(EW1+EW2+EW3),
+        'cat': g.pct_err(EW1+EW2+EW3), 'cat_tot': g.pct_err(EW1tot+EW2tot+EW3tot),
         'ew1': g.pct_err(EW1), 'ew2': g.pct_err(EW2), 'ew3': g.pct_err(EW3),
         'facc': facc, 'convg': convg, 'fit': fit, 'chi2': chi2,
     }
@@ -377,7 +382,7 @@ def fit_adaptive_GL_gvary(nwave, nspec, nivar, mw, SN, rms_arc=None, enable_miss
         # dmost_EW.py).
         if not g.check_ew2_detected(nwave, nivar):
             return dict(theta=np.array([]), fit=np.ones_like(nwave), chi2=-999.,
-                        cat=-999., cat_err=-999., stage=0,
+                        cat=-999., cat_err=-999., cat_tot=-999., stage=0,
                         ew=[-999., -999., -999.], ew_err=[-999., -999., -999.],
                         facc=0., convg=0, escalation_reason='no_ew2_detection', ew_flag=ew_flag)
 
@@ -402,14 +407,14 @@ def fit_adaptive_GL_gvary(nwave, nspec, nivar, mw, SN, rms_arc=None, enable_miss
                                   missing1=missing1, missing3=missing3)
             cat2_val, cat2_err = result2['cat']
             return dict(theta=result2['theta_best'], fit=result2['fit'], chi2=result2['chi2'],
-                        cat=cat2_val, cat_err=cat2_err, stage=2,
+                        cat=cat2_val, cat_err=cat2_err, cat_tot=result2['cat_tot'][0], stage=2,
                         ew=[result2['ew1'][0], result2['ew2'][0], result2['ew3'][0]],
                         ew_err=[result2['ew1'][1], result2['ew2'][1], result2['ew3'][1]],
                         facc=result2['facc'], convg=result2['convg'],
                         escalation_reason=esc_reason, ew_flag=ew_flag)
 
         return dict(theta=theta0, fit=result0['fit'], chi2=chi2_0,
-                    cat=result0['cat'][0], cat_err=result0['cat'][1], stage=0,
+                    cat=result0['cat'][0], cat_err=result0['cat'][1], cat_tot=result0['cat_tot'][0], stage=0,
                     ew=[result0['ew1'][0], result0['ew2'][0], result0['ew3'][0]],
                     ew_err=[result0['ew1'][1], result0['ew2'][1], result0['ew3'][1]],
                     facc=result0['facc'], convg=result0['convg'],
@@ -422,7 +427,7 @@ def fit_adaptive_GL_gvary(nwave, nspec, nivar, mw, SN, rms_arc=None, enable_miss
     chi2_1 = dmost_EW.calc_chi2_ew(nwave, nspec, nivar, mw, result1['fit'])
     cat1_val, cat1_err = result1['cat']
     result = dict(theta=theta1, fit=result1['fit'], chi2=chi2_1,
-                  cat=cat1_val, cat_err=cat1_err, stage=0,
+                  cat=cat1_val, cat_err=cat1_err, cat_tot=result1['cat_tot'][0], stage=0,
                   ew=[result1['ew1'][0], result1['ew2'][0], result1['ew3'][0]],
                   ew_err=[result1['ew1'][1], result1['ew2'][1], result1['ew3'][1]],
                   facc=result1['facc'], convg=result1['convg'],
@@ -431,7 +436,10 @@ def fit_adaptive_GL_gvary(nwave, nspec, nivar, mw, SN, rms_arc=None, enable_miss
     msig1 = max_missed_sig(nwave, nspec, nivar, result1['fit'])
     r23_1 = ew2_1/ew3_1 if ew3_1 > 0 else np.nan
 
-    lowcat = ((cat1_val < CAT_LOWCAT_TRIGGER) and (cat1_err < CAT_ERR_LOWCAT_MAX)
+    # TRIGGER ON THE TO-INFINITY TOTAL (THE QUANTITY ITS THRESHOLDS WERE TUNED
+    # ON), NOT THE REPORTED IN-BAND EW, SO ESCALATION IS UNCHANGED BY 2026-10-26
+    cat1_tot, cat1_tot_err = result1['cat_tot']
+    lowcat = ((cat1_tot < CAT_LOWCAT_TRIGGER) and (cat1_tot_err < CAT_ERR_LOWCAT_MAX)
               and (chi2_1 < CHI2_1_SANITY_MAX) and (msig1 > MISSED_SIG_LOWCAT_MIN))
     trig_reason = []
     if msig1 > msig_envelope(SN):
@@ -449,7 +457,7 @@ def fit_adaptive_GL_gvary(nwave, nspec, nivar, mw, SN, rms_arc=None, enable_miss
     result2 = fit_stage2(nwave, nspec, nivar, mw1, mw23, center_margin=margin)
     cat2_val, cat2_err = result2['cat']
     result = dict(theta=result2['theta_best'], fit=result2['fit'], chi2=result2['chi2'],
-                  cat=cat2_val, cat_err=cat2_err, stage=2,
+                  cat=cat2_val, cat_err=cat2_err, cat_tot=result2['cat_tot'][0], stage=2,
                   ew=[result2['ew1'][0], result2['ew2'][0], result2['ew3'][0]],
                   ew_err=[result2['ew1'][1], result2['ew2'][1], result2['ew3'][1]],
                   facc=result2['facc'], convg=result2['convg'],
