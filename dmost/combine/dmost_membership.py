@@ -658,7 +658,11 @@ def flag_HB_stars(alldata,this_obj):
 ######################################################
 def flag_variable_stars(alldata):
 
-    flag_var = (alldata['flag_var'] ==1) | (alldata['flag_short_var'] ==1) | (alldata['gaia_phot_variable_flag'] == 'VAR')
+    # GAIA VARIABILITY: DR3 'VAR'; DR4 'VAR_<class>' = VARIABLE WITH A REAL VARIABLE-STAR
+    # CLASS (set in match_gaia, 2026-12-07). DR4 'VARIABLE_NOCLASS' AND 'POSSIBLE' NOT USED.
+    gflag = np.char.strip(np.asarray(alldata['gaia_phot_variable_flag']).astype(str))
+    gvar = (gflag == 'VAR') | np.char.startswith(gflag, 'VAR_')
+    flag_var = (alldata['flag_var'] ==1) | (alldata['flag_short_var'] ==1) | gvar
 
     return flag_var
 

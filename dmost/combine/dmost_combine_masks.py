@@ -67,7 +67,7 @@ def create_allstars(nmasks,nstars):
 
 
             # PHOTOMETRY
-            filled_column('phot_source','       ',nstars),
+            filled_column('phot_source','              ',nstars),   # 14 chars: 'gaiafit_extrap'
             filled_column('phot_type','   ',nstars),
             filled_column('gmag_o',-999.,nstars),
             filled_column('rmag_o',-999.,nstars),
@@ -369,17 +369,15 @@ def combine_mask_ew(stars):
         naI = sum2n/sum1n
         mgI = sum2m/sum1m
 
-        #  ADD SYSTEMATIC ERROR FLOOR TO COADDS -- CaT's per-observation
-        #  floor (CAT_SYS_FLOOR) still shrinks with sqrt(N) as more masks
-        #  are combined, so a hard floor on the COADDED value is kept too,
-        #  guaranteeing it never reports below CAT_SYS_FLOOR regardless
-        #  of how many masks contribute.
+        #  NO EXTRA FLOOR ON THE COADDED CaT ERROR (2026-12-07, M. Geha): the
+        #  calibrated systematic (CAT_SYS_MULT, CAT_SYS_FLOOR) is applied to each
+        #  mask measurement before the inverse-variance coadd, and a star with
+        #  several good masks may legitimately report below CAT_SYS_FLOOR. The
+        #  post-coadd clamp to CAT_SYS_FLOOR was removed. (NaI/MgI keep theirs.)
         sys_err = 0.05
         cat_err = np.sqrt(1./sum1)
         naI_err = np.sqrt(1./sum1n)
         mgI_err = np.sqrt(1./sum1m)
-        if cat_err < CAT_SYS_FLOOR:
-            cat_err = CAT_SYS_FLOOR
         if naI_err < sys_err:
             naI_err = 0.05
         if mgI_err < sys_err:

@@ -32,6 +32,77 @@ GR_EST_MIN, GR_EST_MAX = 0.3, 1.3
 CAT_MV_MAX = 3.05
 
 
+###########################################
+# GAIA RELEASE (2026-12-07, M. Geha): DR3 -> DR4 for both the astrometry/RV match
+# (match_gaia) and the last-resort photometry gap-filler. Files are
+# $DEIMOS_RAW/Gaia_DR4/gaia_dr4_<Name2>.csv. DR4 stores missing values as 0, not NaN.
+GAIA_DR = 'DR4'
+
+def gaia_file_name(obj):
+    DEIMOS_RAW = os.getenv('DEIMOS_RAW')
+    return DEIMOS_RAW + '/Gaia_' + GAIA_DR + '/gaia_' + GAIA_DR.lower() + '_' + obj['Name2'] + '.csv'
+
+
+# GAIA DR4 EXTINCTION LAW (ESA/Gaia DPAC "Gaia DR4 extinction law", 2026-12-02,
+# https://www.cosmos.esa.int/web/gaia/dr4-extinction-law; Fitzpatrick et al. 2019 curve,
+# Danielski et al. 2018 method). "HRD top" fit (giants), parameterised by X = (BP-RP)0:
+#   k = A_X/A0 = a1 + a2 X + a3 X^2 + a4 X^3 + a5 A0 + a6 A0^2 + a7 A0^3 + a8 X A0 + a9 A0 X^2 + a10 X A0^2
+# valid -0.04 < X < 2.4 (X clipped to this range when evaluating k).
+# A0 = 3.1 * 0.86 * E(B-V)_SFD: the 0.86 (Schlafly & Finkbeiner 2011) puts Gaia on the same
+# reddening scale as the DR11 DECam dereddening; with it, the Gaia->DECam residuals show
+# no E(B-V) dependence (feh_cat_calib/scripts/test_gaia_dr4_extinction_fit.py).
+# Replaces constant R_G, R_BP, R_RP = 2.740, 3.374, 2.035 (Casagrande & VandenBerg 2018).
+GAIA_EXT_COEFFS = {
+    'kG':  [0.996898797497605, -0.151094627275088, 0.00811617845966533, 0.00112388078578777,
+            -0.0363954139970322, 0.00130039018650358, -1.86964650912223e-05, 0.0101370461019502,
+            -0.000626857658939816, -0.00022281792408866],
+    'kBP': [1.15588695424893, -0.0847034443494809, -0.0299568774254392, 0.0136453881270554,
+            -0.0224302212705318, 0.000845604831344987, -1.40405387422941e-05, 0.00704640717690994,
+            -0.000584177059485871, -0.000162600404315635],
+    'kRP': [0.661617310222284, -0.0177305774130661, -0.00149216519867709, -0.0012617107464187,
+            -0.00698893222373617, 5.96121926238673e-05, 1.20439040076972e-06, 0.000130762479473564,
+            0.000186623080546118, 7.04484751088209e-06]}
+GAIA_EXT_XRANGE = (-0.04, 2.4)
+GAIA_EXT_A0_PER_EBV = 3.1 * 0.86
+
+
+def _gaia_k(c, X, A0):
+    X = np.clip(X, *GAIA_EXT_XRANGE)
+    return (c[0] + c[1]*X + c[2]*X**2 + c[3]*X**3 + c[4]*A0 + c[5]*A0**2 + c[6]*A0**3
+            + c[7]*X*A0 + c[8]*A0*X**2 + c[9]*X*A0**2)
+
+
+def deredden_gaia(G, BP, RP, ebv, niter=10):
+    """Iteratively deredden Gaia G, BP, RP with the DR4 law. ebv = raw SFD E(B-V).
+    Returns G0, (BP-RP)0."""
+    G, BP, RP, ebv = (np.asarray(v, float) for v in (G, BP, RP, ebv))
+    A0 = GAIA_EXT_A0_PER_EBV * ebv
+    X = BP - RP
+    for _ in range(niter):
+        X = (BP - RP) - (_gaia_k(GAIA_EXT_COEFFS['kBP'], X, A0) - _gaia_k(GAIA_EXT_COEFFS['kRP'], X, A0))*A0
+    return G - _gaia_k(GAIA_EXT_COEFFS['kG'], X, A0)*A0, X
+
+
+# GAIA DR4 -> DECam g,r,i TRANSFORM (2026-12-07, M. Geha;
+# feh_cat_calib/scripts/plot_gaia_dr4_transform.py, v5). m_DECam,0 - G0 as a natural
+# (restricted) cubic spline in (BP-RP)0, Harrell parameterisation: cubic between the
+# knots, linear outside the outer knots. Fit to 7,729 ls_dr11 stars (dmost_alldata
+# 20261026; RUWE < 1.4; BP/RP flux-excess cut) with 0.4 < (BP-RP)0 < 2.6, 3-sigma clipped,
+# dereddened as in deredden_gaia. Clipped RMS within the fill range: g 0.049, r 0.027,
+# i 0.032 mag. Fill range (BP-RP)0 = 0.5-2.4 with those errors; 0.0-0.5 and 2.4-3.0 are
+# linear extrapolation with the old large errors (phot_source 'gaiafit_extrap').
+GAIA2DECAM_KNOTS = np.array([0.5, 1.0, 1.5, 1.8, 2.1, 2.4])
+GAIA2DECAM_COEFFS = {
+    'g': [-0.07285262602134539, 0.47925675639419874, 1.5188230770010787, -3.687660963769874, 1.390017237299682, 3.1004166233652493],
+    'r': [0.04867816519886495, -0.14653006355339435, 0.07868877448110548, 0.37290595641084634, 1.5938305744587558, -4.691387025838036],
+    'i': [0.19094268201503423, -0.46100412843837135, -0.13598478970028172, 0.8736684400437267, -4.192320585993204, 8.914108572800231]}
+GAIA2DECAM_FILL    = (0.5, 2.4)    # (BP-RP)0: fitted range, small errors
+GAIA2DECAM_EXTRAP  = (0.0, 3.0)    # (BP-RP)0: linear extrapolation, large errors
+GAIA2DECAM_ERR        = {'g': 0.049, 'r': 0.027, 'i': 0.032}
+GAIA2DECAM_ERR_EXTRAP = {'g': 0.191, 'r': 0.134, 'i': 0.218}
+GAIA_FILL_EBV_MAX  = 1.0           # no Gaia fill at higher E(B-V) (e.g. Ter5)
+
+
 def get_ebv(allspec,pandas = 0, sdss = 0, ps1 = 0):
 
     DEIMOS_RAW  = os.getenv('DEIMOS_RAW')
@@ -317,10 +388,9 @@ def CaT_to_FeH(alldata):
 ###########################################
 def match_gaia(obj,allspec):
 
-    DEIMOS_RAW  = os.getenv('DEIMOS_RAW')
-    gaia_file   = DEIMOS_RAW + '/Gaia_DR3/gaia_dr3_'+obj['Name2']+'.csv'
+    gaia_file   = gaia_file_name(obj)
 
-    
+
     if not os.path.isfile(gaia_file):
         print('NO GAIA FILE',gaia_file)
 
@@ -352,8 +422,37 @@ def match_gaia(obj,allspec):
         allspec['gaia_rv_err'][mt]        = gaia['radial_velocity_error'][mt2] 
         allspec['gaia_grvs_mag'][mt]      = gaia['grvs_mag'][mt2] 
 
-        allspec['gaia_aen'][mt]           = gaia['astrometric_excess_noise'][mt2] 
-        allspec['gaia_aen_sig'][mt]       = gaia['astrometric_excess_noise_sig'][mt2]
+        allspec['gaia_aen'][mt]           = gaia['astrometric_excess_noise'][mt2]
+        # NOT IN DR4: STAYS -999
+        if 'astrometric_excess_noise_sig' in gaia.colnames:
+            allspec['gaia_aen_sig'][mt]   = gaia['astrometric_excess_noise_sig'][mt2]
+
+        # DR4 unreliable_astrometry FLAG (2026-12-07): BLANK PM AND PARALLAX SO THE PM AND
+        # PARALLAX MEMBERSHIP TESTS IGNORE THEM (THE STAR IS JUDGED WITHOUT THEM).
+        if 'unreliable_astrometry' in gaia.colnames:
+            unrel = np.isin(np.asarray(gaia['unreliable_astrometry'][mt2]).astype(str),
+                            ['True', 'true', '1'])
+            for c in ['gaia_pmra', 'gaia_pmra_err', 'gaia_pmdec', 'gaia_pmdec_err',
+                      'gaia_pmra_pmdec_corr', 'gaia_parallax', 'gaia_parallax_err']:
+                allspec[c][mt[unrel]] = -999.
+            print('GAIA: blanked PM/parallax for {} stars with unreliable_astrometry'.format(np.sum(unrel)))
+
+        # DR4 VARIABILITY (2026-12-07, M. Geha): DR4 phot_variable_flag='VARIABLE' is a
+        # detection-level flag; in crowded GCs it fires on many unclassified stars (N6341:
+        # 65 of 535 members, all with best_class '0'). Keep it only with a real variable-star
+        # class: stored as 'VAR_<class>' (e.g. VAR_RR, VAR_LPV), which flag_variable_stars
+        # uses; otherwise 'VARIABLE_NOCLASS' (class 0, GALAXY, AGN, SOLARLIKE, or S
+        # short-timescale, which is dominated by crowding), which it ignores.
+        if 'phot_variable_best_class' in gaia.colnames:
+            fl = np.char.strip(np.asarray(gaia['phot_variable_flag'][mt2]).astype(str))
+            bc = np.char.strip(np.asarray(gaia['phot_variable_best_class'][mt2]).astype(str))
+            isvar = fl == 'VARIABLE'
+            real  = isvar & ~np.isin(bc, ['0', '', 'GALAXY', 'AGN', 'SOLARLIKE', 'S'])
+            allspec['gaia_phot_variable_flag'][mt[real]] = np.char.add('VAR_', bc[real])
+            allspec['gaia_phot_variable_flag'][mt[isvar & ~real]] = 'VARIABLE_NOCLASS'
+
+        # DR4 STORES MISSING grvs_mag AS 0
+        allspec['gaia_grvs_mag'][allspec['gaia_grvs_mag'] == 0.0] = -999.
 
 
         # SET NON_DETECTED BACK TO DEFAULT
@@ -367,7 +466,7 @@ def match_gaia(obj,allspec):
         m = (allspec['gaia_parallax_err'] == -999.) | (allspec['gaia_parallax_err']  == 0.0)
         allspec['gaia_parallax'][m]    = -999.
         allspec['gaia_parallax_err'][m]     = -999.
-        mrv = (allspec['gaia_rv']      == -999.) | (allspec['gaia_rv_err'] == 0)
+        mrv = (allspec['gaia_rv']      == -999.) | (allspec['gaia_rv_err'] <= 0)
         allspec['gaia_rv'][mrv]       = -999.
         allspec['gaia_rv_err'][mrv]   = -999.
 
@@ -613,25 +712,23 @@ def transform_ps12decals(g_ps1, r_ps1, i_ps1):
     return g_decals, r_decals, i_decals
 
 
+def _rcs_basis(x, knots=GAIA2DECAM_KNOTS):
+    """Natural (restricted) cubic spline basis, Harrell parameterisation: [1, x, s_1..s_{K-2}]."""
+    x = np.asarray(x, float); k = knots; K = len(k); norm = (k[-1] - k[0])**2
+    p3 = lambda u: np.clip(u, 0, None)**3
+    cols = [np.ones_like(x), x]
+    for j in range(K - 2):
+        cols.append((p3(x - k[j]) - p3(x - k[-2])*(k[-1] - k[j])/(k[-1] - k[-2])
+                     + p3(x - k[-1])*(k[-2] - k[j])/(k[-1] - k[-2])) / norm)
+    return np.vstack(cols).T
+
+
 def transform_gaia2decals(G0, bp_rp0):
-
-    # Empirical cubic fit of DECaLS g,r,i - dereddened Gaia G vs.
-    # dereddened (BP-RP), 2026-08-28 (M. Geha,
-    # feh_cat_calib/scripts/build_gaia_dr11_transform.py). Trained on
-    # 8,176 stars from 62 objects across the full database with real
-    # phot_source=='ls_dr11' ground truth and a clean Gaia DR3 match --
-    # deliberately excludes any object (e.g. M32, IC10) that itself needs
-    # this transform, so it's never self-calibrated on its own targets.
-    # RMS residuals: g=0.191, r=0.134, i=0.218 mag -- coarser than any
-    # native-band transform elsewhere in this cascade, consistent with a
-    # cross-instrument color-only relation; not yet bounded against
-    # extrapolation at extreme colors ((BP-RP)_0>3 or <-1, where training
-    # data is sparse). See ResearchLogs/DEIMOS_photometry_matching.html.
-    g_decals = G0 + (0.05025 + 0.04081*bp_rp0 + 0.55564*bp_rp0**2 - 0.11230*bp_rp0**3)
-    r_decals = G0 + (0.15713 - 0.38762*bp_rp0 + 0.14794*bp_rp0**2 + 0.01393*bp_rp0**3)
-    i_decals = G0 + (0.17128 - 0.37250*bp_rp0 - 0.07868*bp_rp0**2 + 0.02528*bp_rp0**3)
-
-    return g_decals, r_decals, i_decals
+    """Gaia DR4 (G0, (BP-RP)0, dereddened with deredden_gaia) -> DECam g,r,i (dereddened).
+    See GAIA2DECAM_* above. The DR3-era cubic (2026-08-28, RMS 0.19/0.13/0.22) is in git
+    history before 2026-12-07."""
+    B = _rcs_basis(bp_rp0)
+    return tuple(np.asarray(G0, float) + B @ np.array(GAIA2DECAM_COEFFS[b]) for b in 'gri')
 
 
 def _has_data(path):
@@ -1390,13 +1487,24 @@ def match_photometry(obj,allspec):
     #  masks under two object names, so really one system), Ter5 (177),
     #  UMi (118), Sext (107), Dra (74), Boo3 (66), with a long tail of
     #  1-16 stars each elsewhere. See ResearchLogs/DEIMOS_photometry_matching.html.
-    A_G_GAIA, A_BP_GAIA, A_RP_GAIA = 2.740, 3.374, 2.035   # Wang & Chen 2019, R_V=3.1
-
-    gaia_file = DEIMOS_RAW + '/Gaia_DR3/gaia_dr3_'+obj['Name2']+'.csv'
+    #  2026-12-07 (M. Geha): Gaia DR3 -> DR4. Dereddening with the Gaia DR4 colour-
+    #  dependent extinction law (deredden_gaia) instead of constant coefficients; new
+    #  spline transform (transform_gaia2decals). (BP-RP)0 0.5-2.4: errors 0.049/0.027/
+    #  0.032 mag, phot_source 'gaiafit'. 0.0-0.5 and 2.4-3.0: linear extrapolation,
+    #  errors 0.191/0.134/0.218, phot_source 'gaiafit_extrap'. Outside 0.0-3.0, or
+    #  E(B-V)_SFD > GAIA_FILL_EBV_MAX: no fill. DR4 has no phot_bp_rp_excess_factor
+    #  column; it is computed from the mean fluxes, C = (F_BP + F_RP)/F_G (identical to
+    #  the DR3 column for 99.75% of sources). DR4 missing magnitudes are 0, not NaN.
+    gaia_file = gaia_file_name(obj)
     if _has_data(gaia_file):
         gaia = Table.read(gaia_file)
         good_g = np.isfinite(gaia['phot_g_mean_mag']) & np.isfinite(gaia['phot_bp_mean_mag']) \
                  & np.isfinite(gaia['phot_rp_mean_mag'])
+        good_g &= (gaia['phot_g_mean_mag'] > 0) & (gaia['phot_bp_mean_mag'] > 0) & (gaia['phot_rp_mean_mag'] > 0)
+        if 'phot_bp_rp_excess_factor' not in gaia.colnames and 'phot_g_mean_flux' in gaia.colnames:
+            fg = np.asarray(gaia['phot_g_mean_flux'], float)
+            gaia['phot_bp_rp_excess_factor'] = (np.asarray(gaia['phot_bp_mean_flux'], float)
+                + np.asarray(gaia['phot_rp_mean_flux'], float)) / np.where(fg > 0, fg, np.nan)
         if 'ruwe' in gaia.colnames:
             good_g &= (gaia['ruwe'] < 1.4) | np.isnan(gaia['ruwe'])
         gaia = gaia[good_g]
@@ -1424,41 +1532,41 @@ def match_photometry(obj,allspec):
             if len(mt_gaia) > 0:
                 allspec, _, _, _ = get_ebv(allspec)   # ensures allspec['EBV'] is populated
                 ebv = np.asarray(allspec['EBV'][mt_gaia])
-                G0  = np.asarray(gaia['phot_g_mean_mag'][idx[dcut]])  - A_G_GAIA*ebv
-                BP0 = np.asarray(gaia['phot_bp_mean_mag'][idx[dcut]]) - A_BP_GAIA*ebv
-                RP0 = np.asarray(gaia['phot_rp_mean_mag'][idx[dcut]]) - A_RP_GAIA*ebv
-                bp_rp0 = BP0 - RP0
+                gm  = gaia[idx[dcut]]
+                G0, bp_rp0 = deredden_gaia(gm['phot_g_mean_mag'], gm['phot_bp_mean_mag'],
+                                           gm['phot_rp_mean_mag'], ebv)
 
-                # Riello et al. (2021) BP/RP flux-excess quality cut
+                # Riello et al. (2021) BP/RP flux-excess quality cut (observed BP-RP)
                 if 'phot_bp_rp_excess_factor' in gaia.colnames:
-                    excess = np.asarray(gaia['phot_bp_rp_excess_factor'][idx[dcut]])
-                    good_excess = (excess > 1.0 + 0.015*bp_rp0**2) & (excess < 1.3 + 0.06*bp_rp0**2)
+                    bp_rp  = np.asarray(gm['phot_bp_mean_mag'], float) - np.asarray(gm['phot_rp_mean_mag'], float)
+                    excess = np.asarray(gm['phot_bp_rp_excess_factor'], float)
+                    good = (excess > 1.0 + 0.015*bp_rp**2) & (excess < 1.3 + 0.06*bp_rp**2)
                 else:
-                    good_excess = np.ones(len(mt_gaia), dtype=bool)
+                    good = np.ones(len(mt_gaia), dtype=bool)
+                good &= (bp_rp0 >= GAIA2DECAM_EXTRAP[0]) & (bp_rp0 <= GAIA2DECAM_EXTRAP[1]) \
+                        & (ebv <= GAIA_FILL_EBV_MAX)
 
-                mt_gaia = mt_gaia[good_excess]
-                G0      = G0[good_excess]
-                bp_rp0  = bp_rp0[good_excess]
+                mt_gaia = mt_gaia[good]
+                G0      = G0[good]
+                bp_rp0  = bp_rp0[good]
 
                 if len(mt_gaia) > 0:
-                    g_gaia, r_gaia, i_gaia = transform_gaia2decals(G0, bp_rp0)
+                    mags = dict(zip('gri', transform_gaia2decals(G0, bp_rp0)))
+                    extrap = (bp_rp0 < GAIA2DECAM_FILL[0]) | (bp_rp0 > GAIA2DECAM_FILL[1])
 
-                    fill_g = missing_g[mt_gaia]
-                    fill_r = allspec['rmag_o'][mt_gaia] < 0
-                    fill_i = missing_i[mt_gaia]
+                    missing = {'g': missing_g, 'r': allspec['rmag_o'] < 0, 'i': missing_i}
+                    for b in 'gri':
+                        fill = missing[b][mt_gaia]
+                        allspec[b+'mag_o'][mt_gaia[fill]] = mags[b][fill]
+                        # No per-star flux error through this transform: the fit's
+                        # clipped RMS (or the old large error when extrapolating).
+                        allspec[b+'mag_err'][mt_gaia[fill]] = np.where(extrap[fill],
+                            GAIA2DECAM_ERR_EXTRAP[b], GAIA2DECAM_ERR[b])
 
-                    allspec['gmag_o'][mt_gaia[fill_g]] = g_gaia[fill_g]
-                    allspec['rmag_o'][mt_gaia[fill_r]] = r_gaia[fill_r]
-                    allspec['imag_o'][mt_gaia[fill_i]] = i_gaia[fill_i]
-                    # No per-star flux error available through this
-                    # transform -- the fit's own RMS residual stands in
-                    # as the error budget (see transform_gaia2decals).
-                    allspec['gmag_err'][mt_gaia[fill_g]] = 0.191
-                    allspec['rmag_err'][mt_gaia[fill_r]] = 0.134
-                    allspec['imag_err'][mt_gaia[fill_i]] = 0.218
-
-                    fully_missing_and_matched = mt_gaia[was_fully_missing[mt_gaia]]
-                    allspec['phot_source'][fully_missing_and_matched] = 'gaiafit'
+                    full = was_fully_missing[mt_gaia]
+                    allspec['phot_source'][mt_gaia[full & ~extrap]] = 'gaiafit'
+                    allspec['phot_source'][mt_gaia[full & extrap]]  = 'gaiafit_extrap'
+                    print('GAIA FILL: {} stars ({} extrapolated)'.format(len(mt_gaia), np.sum(extrap)))
 
 
     # g WITH ERROR >= 1 mag COUNTS AS NO g (2026-10-24, M. Geha): the CMD
