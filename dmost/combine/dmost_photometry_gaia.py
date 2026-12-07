@@ -84,23 +84,27 @@ def deredden_gaia(G, BP, RP, ebv, niter=10):
 
 
 # GAIA DR4 -> DECam g,r,i TRANSFORM (2026-12-07, M. Geha;
-# feh_cat_calib/scripts/plot_gaia_dr4_transform.py, v6: refit after the DR4 re-download). m_DECam,0 - G0 as a natural
+# feh_cat_calib/scripts/plot_gaia_dr4_transform.py, v7: DR4 re-download, excess cut on C-0.11). m_DECam,0 - G0 as a natural
 # (restricted) cubic spline in (BP-RP)0, Harrell parameterisation: cubic between the
-# knots, linear outside the outer knots. Fit to 7,927 ls_dr11 stars (dmost_alldata
+# knots, linear outside the outer knots. Fit to 9,147 ls_dr11 stars (dmost_alldata
 # 20261026; RUWE < 1.4; BP/RP flux-excess cut) with 0.4 < (BP-RP)0 < 2.6, 3-sigma clipped,
-# dereddened as in deredden_gaia. Clipped RMS within the fill range: g 0.049, r 0.027,
-# i 0.032 mag. Fill range (BP-RP)0 = 0.5-2.4 with those errors; 0.0-0.5 and 2.4-3.0 are
+# dereddened as in deredden_gaia. Clipped RMS within the fill range: g 0.053, r 0.028,
+# i 0.035 mag. Fill range (BP-RP)0 = 0.5-2.4 with those errors; 0.0-0.5 and 2.4-3.0 are
 # linear extrapolation with the old large errors (phot_source 'gaiafit_extrap').
 GAIA2DECAM_KNOTS = np.array([0.5, 1.0, 1.5, 1.8, 2.1, 2.4])
 GAIA2DECAM_COEFFS = {
-    'g': [-0.07569975774223377, 0.4830919368723988, 1.4786391379459989, -3.453545085727061, 0.42813257126296517, 4.693078141332129],
-    'r': [0.04973601006829387, -0.14793538345097526, 0.0787656539730079, 0.3975391157541459, 1.4735085998234803, -4.519117549001105],
-    'i': [0.1920762801710109, -0.46232851434017996, -0.1272414123931243, 0.815590261936277, -3.921730507512063, 8.444184769575994]}
+    'g': [-0.09438262106308332, 0.5082330903927742, 1.3603283265546484, -3.0032268006200606, -0.7078414242155423, 6.073199104134582],
+    'r': [0.04712985051923767, -0.14667412563888324, 0.07609915074494152, 0.42490914007608016, 1.4220667157187514, -4.634464567895734],
+    'i': [0.1958719238664667, -0.47352139729119225, -0.05870944984409498, 0.5668603241968488, -3.4537248620541683, 8.149976032885105]}
 GAIA2DECAM_FILL    = (0.5, 2.4)    # (BP-RP)0: fitted range, small errors
 GAIA2DECAM_EXTRAP  = (0.0, 3.0)    # (BP-RP)0: linear extrapolation, large errors
-GAIA2DECAM_ERR        = {'g': 0.049, 'r': 0.027, 'i': 0.032}
+GAIA2DECAM_ERR        = {'g': 0.053, 'r': 0.028, 'i': 0.035}
 GAIA2DECAM_ERR_EXTRAP = {'g': 0.191, 'r': 0.134, 'i': 0.218}
 GAIA_FILL_EBV_MAX  = 1.0           # no Gaia fill at higher E(B-V) (e.g. Ter5)
+# DR4 BP/RP EXCESS FACTOR C = (F_BP + F_RP)/F_G RUNS ~0.11 HIGHER THAN DR3's FOR THE SAME STARS (median
+# DR4-DR3: Sgr +0.106, Dra +0.110, UMi +0.113; crowded N7089 +0.055), so the EDR3 Riello et al. (2021)
+# limits are applied to C - GAIA_EXCESS_DR4_OFFSET (2026-12-07, M. Geha).
+GAIA_EXCESS_DR4_OFFSET = 0.11 if GAIA_DR == 'DR4' else 0.0
 
 
 def get_ebv(allspec,pandas = 0, sdss = 0, ps1 = 0):
@@ -1494,10 +1498,16 @@ def match_photometry(obj,allspec):
     #  errors 0.191/0.134/0.218, phot_source 'gaiafit_extrap'. Outside 0.0-3.0, or
     #  E(B-V)_SFD > GAIA_FILL_EBV_MAX: no fill. DR4 has no phot_bp_rp_excess_factor
     #  column; it is computed from the mean fluxes, C = (F_BP + F_RP)/F_G (identical to
-    #  the DR3 column for 99.75% of sources). DR4 missing magnitudes are 0, not NaN.
+    #  the DR3 column, from DR3 fluxes, for 99.75% of sources); the Riello limits are applied to
+    #  C - GAIA_EXCESS_DR4_OFFSET. DR4 missing values are masked (0 when read without the mask).
     gaia_file = gaia_file_name(obj)
     if _has_data(gaia_file):
         gaia = Table.read(gaia_file)
+        # MASKED (MISSING) PHOTOMETRY -> NaN EXPLICITLY, SO NO CUT DEPENDS ON THE MASK'S FILL VALUE
+        for c in ['phot_g_mean_mag', 'phot_bp_mean_mag', 'phot_rp_mean_mag', 'phot_g_mean_flux',
+                  'phot_bp_mean_flux', 'phot_rp_mean_flux', 'ruwe', 'phot_bp_rp_excess_factor']:
+            if c in gaia.colnames:
+                gaia[c] = np.ma.filled(np.ma.asarray(gaia[c], dtype=float), np.nan)
         good_g = np.isfinite(gaia['phot_g_mean_mag']) & np.isfinite(gaia['phot_bp_mean_mag']) \
                  & np.isfinite(gaia['phot_rp_mean_mag'])
         good_g &= (gaia['phot_g_mean_mag'] > 0) & (gaia['phot_bp_mean_mag'] > 0) & (gaia['phot_rp_mean_mag'] > 0)
@@ -1540,6 +1550,7 @@ def match_photometry(obj,allspec):
                 if 'phot_bp_rp_excess_factor' in gaia.colnames:
                     bp_rp  = np.asarray(gm['phot_bp_mean_mag'], float) - np.asarray(gm['phot_rp_mean_mag'], float)
                     excess = np.asarray(gm['phot_bp_rp_excess_factor'], float)
+                    excess = excess - GAIA_EXCESS_DR4_OFFSET
                     good = (excess > 1.0 + 0.015*bp_rp**2) & (excess < 1.3 + 0.06*bp_rp**2)
                 else:
                     good = np.ones(len(mt_gaia), dtype=bool)
