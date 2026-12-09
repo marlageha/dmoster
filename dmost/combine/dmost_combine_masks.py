@@ -20,8 +20,25 @@ from scipy import stats
 # rechecked on the full Stage 1/Stage 2 database 2026-08-28; updated
 # 2026-10-28 to 1.66/0.06 after the in-band EW rerun, M_V<3.05 pairs,
 # binned fit 1.68/0.064 full, 1.68/0.059 unique; dynesty 1.71/0.067).
-CAT_SYS_MULT  = 1.66
-CAT_SYS_FLOOR = 0.06
+# 2026-12-08: the multiplier is now LINEAR IN EW,
+#   mult(W) = CAT_SYS_MULT + CAT_SYS_MULT_SLOPE * (W - CAT_SYS_EW_PIVOT),
+# with W the measurement's own CaT EW, clipped to the calibrated range
+# [CAT_SYS_EW_MIN, CAT_SYS_EW_MAX]. Dynesty fit to 4194 M_V<3.05 repeat pairs
+# (20261207 build): m0=1.722+/-0.03, m1=0.099+/-0.015 /A, floor=0.069+/-0.005;
+# dlnZ(linear-constant)=+20 (CaT_GL_syserr_Feh/run_syserr_linear_mult_20261207.py).
+# A constant multiplier overestimated the errors of weak-lined stars by ~12%.
+CAT_SYS_MULT       = 1.72
+CAT_SYS_MULT_SLOPE = 0.099
+CAT_SYS_EW_PIVOT   = 4.65
+CAT_SYS_EW_MIN     = 0.9
+CAT_SYS_EW_MAX     = 13.0
+CAT_SYS_FLOOR      = 0.069
+
+
+def cat_sys_mult(cat):
+    """CaT error multiplier at equivalent width cat (A), linear in EW."""
+    w = np.clip(cat, CAT_SYS_EW_MIN, CAT_SYS_EW_MAX)
+    return CAT_SYS_MULT + CAT_SYS_MULT_SLOPE * (w - CAT_SYS_EW_PIVOT)
 
 # EW3-COLLAPSE FLAG (see read_dmost_files): reject a slit's CaT if EW3 < RATIO*EW2
 # while EW2 is detected at > EW2_SNR sigma
@@ -346,7 +363,7 @@ def combine_mask_ew(stars):
             
 
             # APPLY SYSTEMATIC ERROR FOR CaT HERE
-            ctmp = np.sqrt((CAT_SYS_MULT * obj['cat_err'])**2 + CAT_SYS_FLOOR**2)
+            ctmp = np.sqrt((cat_sys_mult(obj['cat']) * obj['cat_err'])**2 + CAT_SYS_FLOOR**2)
             cterr   = np.append(cterr,ctmp)
 
             # 0.05A SYSTEMATIC ALREADY APPLIED FOR THESE LINES
