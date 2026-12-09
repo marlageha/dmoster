@@ -14,7 +14,7 @@ Before rerunning the Del1 masks in a sandbox, each item of the velocity code is 
 ## Branch
 
 - The changes are on branch `velocity-review`, made from `main` at `7c4cac0`.
-- **Committed and pushed 2026-12-09** in two commits: (1) `dmost/combine/dmost_combine_masks.py` alone: the CaT EW linear error multiplier (CaT EW work, `status.md`) and the Y/Y9 `pypeit_redux` mask filter; (2) the velocity code: `dmost/core/dmost_emcee.py`, `dmost_coadd_emcee.py`, `dmost_combine_exp.py`, `dmost_chi2_template.py`, `dmost_utils.py`, `dmost_telluric.py`, `dmost_create_maskfile.py`, the new `dmost_template_color.py`, `scripts/run_dmost.py`, this file, `velocity_code_review.html`, and the scripts and JSON in `velocity_review_figs/` (PNG figures not committed, 16 MB).
+- **Committed and pushed 2026-12-09** in two commits: (1) `dmost/combine/dmost_combine_masks.py` alone: the CaT EW linear error multiplier (CaT EW work, `status.md`) and the Y/Y9 `pypeit_redux` mask filter; (2) the velocity code: `dmost/core/dmost_emcee.py`, `dmost_coadd_emcee.py`, `dmost_combine_exp.py`, `dmost_chi2_template.py`, `dmost_utils.py`, `dmost_telluric.py`, `dmost_create_maskfile.py`, the new `dmost_template_color.py`, `scripts/run_dmost.py`, this file, and the scripts and JSON in `velocity_review_figs/` (PNG figures not committed, 16 MB). `velocity_code_review.html` was removed from the repository at the user's request (kept locally only).
 - Every edit has a comment in the code that says "velocity review B#" (or N1, S3c, Z1, ...).
 - `velocity_code_review.html` has not been updated for the items added on 2026-12-09 afternoon (Z1, N1, B12h, S3c, B17, B17b); this file is the current record.
 
