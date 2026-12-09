@@ -169,14 +169,29 @@ def find_chi2_roots(values, chi2):
 
 ########################################
 # READ TELLURIC MODEL FOR MASK
-def get_telluric_model(file):
-        
+def get_telluric_model(file, cache=False):
+    '''
+    Read a synthetic telluric spectrum. cache=True keeps it in memory for the
+    life of the process (velocity review T1: the 320 coarse-grid files were
+    re-read for every star, 25% of the telluric run time; all share one
+    wavelength grid, ~460 MB in native float64 for the whole grid).
+    '''
+    if cache and (file in _TELL_CACHE):
+        return _TELL_CACHE[file]
     hdu  = fits.open(file)
     data =  hdu[1].data
-    tel_wave = np.array(data['wave']).flatten()
-    tel_flux = np.array(data['flux']).flatten()
-
+    tel_wave = np.array(data['wave'], dtype=np.float64).flatten()
+    tel_flux = np.array(data['flux'], dtype=np.float64).flatten()
+    hdu.close()
+    if cache:
+        if (len(_TELL_CACHE) > 0):
+            w0 = next(iter(_TELL_CACHE.values()))[0]
+            if np.array_equal(w0, tel_wave):
+                tel_wave = w0          # SHARE THE COMMON WAVELENGTH ARRAY
+        _TELL_CACHE[file] = (tel_wave, tel_flux)
     return tel_wave, tel_flux
+
+_TELL_CACHE = {}
 
 
 ########################################
@@ -200,8 +215,8 @@ def generate_single_telluric(tfile,w,data_wave,data_flux,data_ivar,cont_mask,lsp
 def parse_tfile(tfile):
 
     spl = tfile.split('_')
-    h2o = np.float(spl[3])
-    o2  = np.float(spl[5])
+    h2o = float(spl[3])   # np.float REMOVED IN NumPy 1.24 (velocity review B14)
+    o2  = float(spl[5])
     return o2,h2o
 
 
@@ -239,8 +254,8 @@ def run_single_telluric(twave,conv_tell,data_wave,data_flux,data_ivar,chi_mask,c
 def telluric_marginalize_w(file,data_wave,wmin,wmax,data_flux,\
                            data_ivar,cont_mask,chi_mask,losvd_pix):
     
-    # READ SINGLE SYNTHEIC TELLURIC
-    twave,tflux = get_telluric_model(file)
+    # READ SINGLE SYNTHEIC TELLURIC (CACHED, velocity review T1)
+    twave,tflux = get_telluric_model(file, cache=True)
     
     # TRIM MODEL TO REDUCE COMPUTATION TIME
     mt = (twave >  wmin-10) & (twave < wmax+10)
@@ -258,10 +273,15 @@ def telluric_marginalize_w(file,data_wave,wmin,wmax,data_flux,\
     cont_fit = fit_syn_continuum_telluric2(data_wave,data_flux,data_ivar,cont_mask,tmp_flux)
  
         
-    # LOOP OVER TELLURIC SHIFTS
-    chi_wshift = [run_single_telluric(twave,conv_tell,\
-                            data_wave,data_flux,data_ivar,\
-                            chi_mask,cont_fit,wshift) for wshift in wrange]
+    # LOOP OVER TELLURIC SHIFTS (velocity review T1): EVALUATE ONLY THE chi2
+    # PIXELS, AND THE CONTINUUM ONCE; SAME chi2 AS run_single_telluric
+    cw    = data_wave[chi_mask]
+    cflux = data_flux[chi_mask]
+    civar = data_ivar[chi_mask]
+    ccont = faster_polyval(cont_fit, cw)
+    nparam = 3
+    chi_wshift = [np.sum((cflux - np.interp(cw, twave + wshift*0.02, conv_tell)*ccont)**2 * civar)/(np.size(cflux)-nparam)
+                  for wshift in wrange]
     
 
     min_w, min_w_chi2 = find_chi2_roots(wrange, chi_wshift)
@@ -292,9 +312,63 @@ def telluric_min_SN(good_slits_SN):
 
 ########################################
 # MAIN PROGRAM 
-def run_telluric_allslits(data_dir, slits, mask, nexp, hdu,log):
+def fit_telluric_slit(job):
+    '''
+    Telluric grid fit of one slit in one exposure (velocity review T1: the
+    former body of the run_telluric_allslits loop, so it can run in a worker
+    process). Returns the fitted values and what the QA plot needs.
+    '''
+    data_wave, data_flux, data_ivar, losvd_pix, fit_lsf, tfiles = job
+    wmin      = np.min(data_wave)
+    wmax      = np.max(data_wave)
 
-    # GET SYNTHETIC TELLURIC SPECTRA
+    # CREATE DATA MASKS
+    continuum_mask, chi2_mask = create_tell_masks(data_wave)
+
+    tmp_chi=np.zeros(len(tfiles))
+    tmp_h2o=np.zeros(len(tfiles))
+    tmp_o2 =np.zeros(len(tfiles))
+    tmp_w  =np.zeros(len(tfiles))
+
+    for j,tfile in enumerate(tfiles):
+
+        o2,h2o = parse_tfile(tfile)
+
+        min_w,min_chi2 = telluric_marginalize_w(tfile,data_wave,wmin,wmax,data_flux,\
+                                    data_ivar,continuum_mask, chi2_mask,losvd_pix)
+
+        tmp_chi[j] = min_chi2
+        tmp_h2o[j] = h2o
+        tmp_o2[j]  = o2
+        tmp_w[j]   = min_w
+
+    n=np.argmin(tmp_chi)
+
+    bo2,berr_o2   = chi_interp_1d(tmp_chi,tmp_o2,tmp_h2o)
+    bh2o,berr_h2o = chi_interp_1d(tmp_chi,tmp_h2o,tmp_o2)
+
+    # GENERATE THE FINAL MODEL
+    dir = DEIMOS_RAW + '/templates/fine_tellurics/telluric_0.02A_h2o_'
+    round_h2o = 2. * round(tmp_h2o[n]/2)
+    round_o2  = 0.05*round(tmp_o2[n]/0.05) 
+    if round_o2 > 2.02:
+        round_h2o = 5. * round(tmp_h2o[n]/5)
+        if round_o2 > 2.2:
+            round_o2=2.2
+
+    final_file = dir+'{:0.0f}_o2_{:0.2f}_.fits'.format(round_h2o,round_o2)
+
+    model      = generate_single_telluric(final_file,tmp_w[n], data_wave,data_flux,\
+                              data_ivar,continuum_mask,fit_lsf)
+
+    return dict(tmp_chi=tmp_chi, tmp_h2o=tmp_h2o, tmp_o2=tmp_o2, tmp_w=tmp_w, n=n,
+                bo2=bo2, berr_o2=berr_o2, bh2o=bh2o, berr_h2o=berr_h2o,
+                data_wave=data_wave, data_flux=data_flux, data_ivar=data_ivar, model=model, chi2_mask=chi2_mask)
+
+
+def run_telluric_allslits(data_dir, slits, mask, nexp, hdu,log,ncpu=1):
+
+    # GET SYNTHETIC TELLURIC SPECTRA (SORTED: THE ORDER ONLY MATTERS FOR TIES)
     DEIMOS_RAW = os.getenv('DEIMOS_RAW')
     templ      = DEIMOS_RAW + '/templates/tellurics/telluric_0.02A*fits'
     tfiles     = glob.glob(templ)
@@ -309,8 +383,10 @@ def run_telluric_allslits(data_dir, slits, mask, nexp, hdu,log):
 
     print('{} {} Telluric with {} slits w/SN > {:0.1f}'.format(mask['maskname'][0],\
                                                                 mask['fname'][nexp],ngood,min_SN))
-    
-    #ncount = 0
+
+    # READ THE DATA HERE, FIT IN map_slits (SERIAL OR PARALLEL), THEN
+    # STORE AND PLOT IN SLIT ORDER (velocity review T1, as S4)
+    jobs, args = [], []
     for arg in np.arange(0,nslits,1,dtype='int'):
 
         is_good_slit = dmost_utils.is_good_slit(slits[arg],nexp=nexp,remove_seredips=1,remove_galaxies=1)
@@ -328,109 +404,79 @@ def run_telluric_allslits(data_dir, slits, mask, nexp, hdu,log):
             data_wave = wave[wave_lims]
             data_flux = flux[wave_lims]
             data_ivar = ivar[wave_lims]
-            wmin      = np.min(data_wave)
-            wmax      = np.max(data_wave)
+
+            # MASK PIXELS THAT CANNOT BE STELLAR (velocity review B12g); THE
+            # 90th-PERCENTILE REFERENCE LEAVES THE A AND B BANDS UNTOUCHED
+            data_ivar = dmost_utils.mask_bad_pixels(data_flux,data_ivar)
+
+            jobs.append((data_wave, data_flux, data_ivar, losvd_pix, slits['fit_lsf'][arg,nexp], tfiles))
+            args.append(arg)
+
+    for arg, r in zip(args, dmost_utils.map_slits(fit_telluric_slit, jobs, ncpu)):
+
+        tmp_chi, tmp_h2o, tmp_o2, tmp_w, n = r['tmp_chi'], r['tmp_h2o'], r['tmp_o2'], r['tmp_w'], r['n']
+        bo2, berr_o2, bh2o, berr_h2o       = r['bo2'], r['berr_o2'], r['bh2o'], r['berr_h2o']
+        data_wave, data_flux, model        = r['data_wave'], r['data_flux'], r['model']
+        chi2_mask                          = r['chi2_mask']
+
+        if bh2o < 5:
+            berr_h2o=10
+
+        slits['telluric_o2'][arg,nexp]      = bo2
+        slits['telluric_h2o'][arg,nexp]     = bh2o
+        slits['telluric_o2_err'][arg,nexp]  = berr_o2
+        slits['telluric_h2o_err'][arg,nexp] = berr_h2o
+        slits['telluric_w'][arg,nexp]       = tmp_w[n]
+        slits['telluric_chi2'][arg,nexp]    = tmp_chi[n]
+
+        # NEEDED TO CATCH EDGE CASES: FLAG AFTER STORING THE FIT, SO
+        # final_telluric_values (chi2 < 35) EXCLUDES THE SLIT (velocity review T2;
+        # previously the flag was overwritten by the fitted chi2)
+        if (bh2o > 130) | (bh2o < 1):
+            slits['telluric_chi2'][arg,nexp] = 999
+
+        # PLOT CHI2 GRID AND BEST FIT
+        fig, (ax1,ax2) = plt.subplots(1, 2, figsize=(20,5),gridspec_kw={'width_ratios': [1, 3]})
+        vmn = np.log(np.min(tmp_chi))
+        vmx = np.log(vmn + np.percentile(tmp_chi,25))
+
+        # CATCH PROBLEM CHI2 values
+        if vmx <=vmn:
+            vmx = vmn+0.5
 
 
+        aa,bb,cc = projected_chi_plot(tmp_o2,tmp_h2o,tmp_chi)
+        ax1.scatter(aa,bb,c=np.log(cc),vmin=vmn,vmax=vmx,cmap='cool')
+        ax1.plot(tmp_o2[n],tmp_h2o[n],'o',mfc='none',mec='k',ms=15)
+        ax1.set_ylabel('H2O')
+        ax1.set_xlabel('O2')
+        ax1.set_title('H2O= {:0.1f}     O2={:0.1f}'.format(bh2o, bo2))
 
-            # CREATE DATA MASKS
-            continuum_mask, chi2_mask = create_tell_masks(data_wave)
+        # MAKE COLORBAR
+        v1 = np.linspace(vmn,vmx, 8, endpoint=True)
+        cax, _    = matplotlib.colorbar.make_axes(ax1,ticks=v1)
+        normalize = matplotlib.colors.Normalize(vmin = vmn,vmax=vmx)
+        cbar      = matplotlib.colorbar.ColorbarBase(cax,norm=normalize,cmap=matplotlib.cm.cool)
 
+        positions = v1
+        labels = ['{:0.1f}'.format(np.exp(i)) for i in v1]
+        cbar.ax.yaxis.set_major_locator(ticker.FixedLocator(positions))
+        cbar.ax.yaxis.set_major_formatter(ticker.FixedFormatter(labels))
+        cbar.ax.set_ylabel('chi2')
 
-            tmp_chi=np.zeros(len(tfiles))
-            tmp_h2o=np.zeros(len(tfiles))
-            tmp_o2 =np.zeros(len(tfiles))
-            tmp_w  =np.zeros(len(tfiles))
+        # PIXELS EXCLUDED FROM THE FIT (ivar = 0, INCLUDING THE B12g MASK) MARKED IN RED
+        dmost_utils.plot_qa_spectrum(ax2,data_wave,data_flux,r['data_ivar'],color='C0',label='spectrum')
+        ax2.plot(data_wave,model,'k',label='model',linewidth=0.8)
+        ax2.plot(data_wave[chi2_mask],model[chi2_mask],'r',label='telluric fitted region',linewidth=0.8,alpha=0.8)
 
-            for j,tfile in enumerate(tfiles):
-
-                o2,h2o = parse_tfile(tfile)
-
-                min_w,min_chi2 = telluric_marginalize_w(tfile,data_wave,wmin,wmax,data_flux,\
-                                            data_ivar,continuum_mask, chi2_mask,losvd_pix)
-
-                tmp_chi[j] = min_chi2
-                tmp_h2o[j] = h2o
-                tmp_o2[j]  = o2
-                tmp_w[j]   = min_w
-
-            n=np.argmin(tmp_chi)
-
-            bo2,berr_o2   = chi_interp_1d(tmp_chi,tmp_o2,tmp_h2o)
-            bh2o,berr_h2o = chi_interp_1d(tmp_chi,tmp_h2o,tmp_o2)
-
-
-            # NEEDED TO CATCH EDGE CASES
-            if (bh2o > 130) | (bh2o < 1):
-                slits['telluric_chi2'][arg,nexp] = 999
-            if bh2o < 5:
-                berr_h2o=10
-
-            slits['telluric_o2'][arg,nexp]      = bo2
-            slits['telluric_h2o'][arg,nexp]     = bh2o
-            slits['telluric_o2_err'][arg,nexp]  = berr_o2
-            slits['telluric_h2o_err'][arg,nexp] = berr_h2o
-            slits['telluric_w'][arg,nexp]       = tmp_w[n]
-            slits['telluric_chi2'][arg,nexp]    = tmp_chi[n]
+        ax2.set_title('chi2 = {:0.1f}     SN={:0.1f}'.format(np.min(tmp_chi),slits['SN'][arg,nexp]))
+        ax2.legend(title='det={}  xpos={}'.format(slits['det'][arg,nexp],int(slits['spat_pixpos'][arg,nexp])))
 
 
-            # GENERATE THE FINAL MODEL
-            dir = DEIMOS_RAW + '/templates/fine_tellurics/telluric_0.02A_h2o_'
-            round_h2o = 2. * round(tmp_h2o[n]/2)
-            round_o2  = 0.05*round(tmp_o2[n]/0.05) 
-            if round_o2 > 2.02:
-                round_h2o = 5. * round(tmp_h2o[n]/5)
-                if round_o2 > 2.2:
-                    round_o2=2.2
+        pdf.savefig()
+        plt.close('all')
+        #ncount = ncount + 1
 
-
-
-            final_file = dir+'{:0.0f}_o2_{:0.2f}_.fits'.format(round_h2o,round_o2)
-
-            model      = generate_single_telluric(final_file,tmp_w[n], data_wave,data_flux,\
-                                      data_ivar,continuum_mask,slits['fit_lsf'][arg,nexp])
-
-            
-            # PLOT CHI2 GRID AND BEST FIT
-            fig, (ax1,ax2) = plt.subplots(1, 2, figsize=(20,5),gridspec_kw={'width_ratios': [1, 3]})
-            vmn = np.log(np.min(tmp_chi))
-            vmx = np.log(vmn + np.percentile(tmp_chi,25))
-
-            # CATCH PROBLEM CHI2 values
-            if vmx <=vmn:
-                vmx = vmn+0.5
-
-
-            aa,bb,cc = projected_chi_plot(tmp_o2,tmp_h2o,tmp_chi)
-            ax1.scatter(aa,bb,c=np.log(cc),vmin=vmn,vmax=vmx,cmap='cool')
-            ax1.plot(tmp_o2[n],tmp_h2o[n],'o',mfc='none',mec='k',ms=15)
-            ax1.set_ylabel('H2O')
-            ax1.set_xlabel('O2')
-            ax1.set_title('H2O= {:0.1f}     O2={:0.1f}'.format(bh2o, bo2))
-
-            # MAKE COLORBAR
-            v1 = np.linspace(vmn,vmx, 8, endpoint=True)
-            cax, _    = matplotlib.colorbar.make_axes(ax1,ticks=v1)
-            normalize = matplotlib.colors.Normalize(vmin = vmn,vmax=vmx)
-            cbar      = matplotlib.colorbar.ColorbarBase(cax,norm=normalize,cmap=matplotlib.cm.cool)
-
-            positions = v1
-            labels = ['{:0.1f}'.format(np.exp(i)) for i in v1]
-            cbar.ax.yaxis.set_major_locator(ticker.FixedLocator(positions))
-            cbar.ax.yaxis.set_major_formatter(ticker.FixedFormatter(labels))
-            cbar.ax.set_ylabel('chi2')
-
-            ax2.plot(data_wave,data_flux,linewidth=0.9)
-            ax2.plot(data_wave,model,'k',label='model',linewidth=0.8)
-            ax2.plot(data_wave[chi2_mask],model[chi2_mask],'r',label='telluric fitted region',linewidth=0.8,alpha=0.8)
-
-            ax2.set_title('chi2 = {:0.1f}     SN={:0.1f}'.format(np.min(tmp_chi),slits['SN'][arg,nexp]))
-            ax2.legend(title='det={}  xpos={}'.format(slits['det'][arg,nexp],int(slits['spat_pixpos'][arg,nexp])))
-
-
-            pdf.savefig()
-            plt.close('all')
-            #ncount = ncount + 1
 
     pdf.close()
     plt.close('all') 
@@ -602,7 +648,7 @@ def final_telluric_values(data_dir, slits, mask, nexp, hdu,log):
 
 ########################################    
 ########################################
-def run_telluric_mask(data_dir, slits, mask, clobber=0):
+def run_telluric_mask(data_dir, slits, mask, clobber=0, ncpu=1):
     
     logfile      = data_dir + mask['maskname'][0]+'_dmost.log'
     log          = open(logfile,'a')
@@ -629,7 +675,7 @@ def run_telluric_mask(data_dir, slits, mask, clobber=0):
         if (np.size(tfile) == 0) | (clobber == 1):
 
             # RUN ALL SLITS 
-            slits  = run_telluric_allslits(data_dir, slits, mask, ii, hdu,log)
+            slits  = run_telluric_allslits(data_dir, slits, mask, ii, hdu,log,ncpu=ncpu)
 
             # CALCULATE FINAL VALUES AND QA PLOTS
             final_h2o, final_o2, mask = final_telluric_values(data_dir, slits, mask, ii, hdu, log)

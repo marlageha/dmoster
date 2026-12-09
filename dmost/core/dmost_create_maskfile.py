@@ -138,6 +138,12 @@ def create_slits(nslits,nexp):
             filled_column('chi2_teff',-1,nslits),
             filled_column('chi2_logg',-1.,nslits),
             filled_column('chi2_feh',-1.,nslits),
+            filled_column('chi2_color',-999.,nslits),          # B17: color used for the Teff limit
+            filled_column('chi2_color_type','  ',nslits),      # 'gr', 'gi' or ''
+            filled_column('chi2_teff_min',-1.,nslits),         # allowed Teff range (-1: no limit)
+            filled_column('chi2_teff_max',-1.,nslits),
+            filled_column('flag_neg_flux',0,nslits),           # N1: median coadd flux <= 0 (no fit)
+            filled_column('flag_badpix',0,nslits),             # B12h: > 5% of coadd pixels bad (no fit)
 
             # EMCEE
             filled_column('emcee_v',-999.*np.ones(nexp),nslits),

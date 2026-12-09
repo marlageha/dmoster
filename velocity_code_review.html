@@ -1,0 +1,872 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>dmoster velocity code review</title>
+<style>
+  :root { --ink:#191919; --ink2:#666; --rule:#e2e2e2; --bg:#fff; --code:#f6f6f4; --blue:#257de0; }
+  body { font: 15px/1.55 -apple-system, "Helvetica Neue", Arial, sans-serif; color: var(--ink); background: var(--bg);
+         max-width: 920px; margin: 2.5em auto; padding: 0 1.2em; }
+  h1 { font-size: 1.6em; margin-bottom: .1em; }
+  h2 { font-size: 1.2em; margin-top: 2.2em; padding-top: .8em; border-top: 1px solid var(--rule); }
+  h3 { font-size: 1em; margin: 1.2em 0 .3em; color: var(--ink2); text-transform: uppercase; letter-spacing: .04em; }
+  .meta { color: var(--ink2); font-size: .9em; }
+  code, pre { font-family: Menlo, Consolas, monospace; font-size: .86em; }
+  pre { background: var(--code); padding: .8em 1em; border-radius: 4px; overflow-x: auto; }
+  code { background: var(--code); padding: 0 .25em; border-radius: 3px; }
+  table { border-collapse: collapse; width: 100%; font-size: .92em; margin: .6em 0; }
+  th, td { text-align: left; padding: .35em .6em; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  th { color: var(--ink2); font-weight: 600; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .status { display: inline-block; font-size: .78em; font-weight: 600; padding: .1em .55em; border-radius: 10px;
+            border: 1px solid var(--ink2); color: var(--ink2); white-space: nowrap; }
+  .status.discuss  { border-color: var(--blue); color: var(--blue); }
+  .status.accepted { border-color: #008a17; color: #008a17; }
+  .status.rejected { border-color: #ec4647; color: #ec4647; }
+  .status.modified { border-color: #c47f00; color: #c47f00; }
+  .decision { border-left: 3px solid var(--rule); padding: .2em 0 .2em .9em; color: var(--ink2); }
+</style>
+</head>
+<body>
+
+<h1>dmoster velocity code review</h1>
+<p class="meta">Started 2026-12-08 &middot; baseline commit <code>7c4cac0</code> (pushed to <code>origin/main</code>) &middot;
+files: <code>dmost/core/dmost_emcee.py</code>, <code>dmost_coadd_emcee.py</code>, <code>dmost_combine_exp.py</code></p>
+
+<p>Motivation: repeat observations of the same stars show mask-level velocity offsets (u3u1r1 2026&minus;2025:
++1.10&nbsp;&plusmn;&nbsp;0.43&nbsp;km/s; del1c1 &minus; 2024 Del1 masks: &minus;2.6 to &minus;2.9&nbsp;km/s). Before rerunning
+the Del1 masks in a sandbox, each item below is discussed and a decision recorded. Line numbers refer to the baseline commit.</p>
+
+<h2 style="border-top:none">Summary</h2>
+<table>
+<tr><th>#</th><th>Item</th><th>Type</th><th>Status</th></tr>
+<tr><td>B1</td><td><a href="#B1">Stars with exactly one good exposure lose their velocity</a></td><td>bug</td><td><span class="status accepted">approved</span></td></tr>
+<tr><td>B2</td><td><a href="#B2">Single-exposure walkers start offset by vhelio</a></td><td>bug</td><td><span class="status accepted">approved</span></td></tr>
+<tr><td>B3</td><td><a href="#B3">Single-exposure continuum fit weights by ivar, not &radic;ivar</a></td><td>bug</td><td><span class="status accepted">approved</span></td></tr>
+<tr><td>B4</td><td><a href="#B4">Continuum polynomial: conditioning, and held fixed during sampling</a></td><td>bug</td><td><span class="status modified">approved (b), with S2</span></td></tr>
+<tr><td>B5</td><td><a href="#B5">Rerunning emcee silently reuses old chains</a></td><td>bug</td><td><span class="status accepted">approved</span></td></tr>
+<tr><td>B6</td><td><a href="#B6">Short-variability &chi;&sup2; uses errors inconsistent with the mean</a></td><td>bug</td><td><span class="status accepted">approved</span></td></tr>
+<tr><td>B7</td><td><a href="#B7">Multi-night coadds use the mean heliocentric correction</a></td><td>bug</td><td><span class="status accepted">approved</span></td></tr>
+<tr><td>B8</td><td><a href="#B8">Minor: hard-coded zero point, mismatched priors, no RNG seed</a></td><td>cleanup</td><td><span class="status modified">approved (modified)</span></td></tr>
+<tr><td>B9</td><td><a href="#B9">Telluric shift w pinned at the prior edge biases v</a></td><td>bug</td><td><span class="status modified">partly decided</span></td></tr>
+<tr><td>B10</td><td><a href="#B10">Stuck walkers in secondary modes fail good fits</a></td><td>bug</td><td><span class="status accepted">approved</span></td></tr>
+<tr><td>B11</td><td><a href="#B11">Template velocity grid stops at &minus;500/+490 km/s</a></td><td>bug</td><td><span class="status accepted">approved</span></td></tr>
+<tr><td>B12</td><td><a href="#B12">Improving the template match in dmost_chi2_template</a></td><td>improvement</td><td><span class="status accepted">approved (a&ndash;e)</span></td></tr>
+<tr><td>B13</td><td><a href="#B13">Coadds are flexure-corrected twice</a></td><td>bug</td><td><span class="status accepted">approved</span></td></tr>
+<tr><td>S1</td><td><a href="#S1">Evaluate the model at the data wavelengths only</a></td><td>speed</td><td><span class="status accepted">approved</span></td></tr>
+<tr><td>S2</td><td><a href="#S2">Adaptive stopping instead of a fixed 3000 steps</a></td><td>speed</td><td><span class="status accepted">approved (1&ndash;4)</span></td></tr>
+<tr><td>S3</td><td><a href="#S3">Restore the coadd threshold</a></td><td>speed</td><td><span class="status accepted">implemented (A + provisional B)</span></td></tr>
+<tr><td>S4</td><td><a href="#S4">Parallelize across slits</a></td><td>speed</td><td><span class="status accepted">implemented</span></td></tr>
+<tr><td>S5</td><td><a href="#S5">Make QA plots optional</a></td><td>speed</td><td><span class="status accepted">closed, no change</span></td></tr>
+</table>
+
+
+<h2 id="followups">Follow-ups after the pipeline rerun</h2>
+<table>
+<tr><th>#</th><th>Follow-up</th><th>From</th></tr>
+<tr><td>F1</td><td>Recalibrate the within-mask exposure-to-exposure velocity floor (<code>sys_exp_flr</code> = 0.3&nbsp;km/s, Paper I) from
+repeat exposures; even with B6, 4.3% of the brightest stars are flagged as short-term variable. Expected small, but 0.3 may be too low.</td><td>B6</td></tr>
+<tr><td>F2</td><td>UNI1: the 2025 epoch (<code>u3u1r1N1</code>) is missing from <code>dmost_alldata</code> because its dmost file name does not match the mask-list name. Fixed by the B7 naming scheme; re-combine UNI1 and redo the epoch comparison.</td><td>B7</td></tr>
+<tr><td>F3</td><td>Recompute the velocity zero point (<code>VELOCITY_ZP</code>, now 0.1&nbsp;km/s) against Gaia DR4 and APOGEE velocities.</td><td>B8</td></tr>
+<tr><td>F4</td><td>Coadd velocity offsets left after B13 (del1A coadds +4.6&nbsp;km/s from the final velocity, 6624e &minus;1.3); and template gravity versus
+membership (add <code>tmpl_logg</code> to <code>dmost_alldata</code>) to test whether the 57% log&nbsp;g&nbsp;=&nbsp;5 share is real foreground dwarfs.</td><td>B12, B13</td></tr>
+<tr><td>F5</td><td>Check that CaT EWs change only slightly after B13 (coadds no longer double flexure-corrected), in the full rerun.</td><td>B13</td></tr>
+</table>
+
+<!-- ================================================================== -->
+<h2 id="B1">B1 &middot; Stars with exactly one good exposure lose their velocity <span class="status accepted">approved</span></h2>
+<p><code>dmost_combine_exp.py:93</code>, <code>combine_multiple_exp()</code></p>
+
+<h3>Current code</h3>
+<pre>use_coadd = 0
+good_exp  = np.sum(obj['emcee_good'] == 1)
+nhalf     = 1.0* good_exp / nexp
+if (obj['coadd_good'] == 1) &amp; (nhalf &lt;= 0.5):
+    use_coadd = 1
+
+if (use_coadd == 0) &amp; (np.sum(obj['emcee_good'] == 1) &gt; 1):   # &lt;-- needs 2+ good exposures
+    ...weighted mean of good single exposures...
+else:
+    if (obj['coadd_good'] == 1):
+        ...use coadd...                                         # otherwise v = -999</pre>
+
+<h3>Problem</h3>
+<p>With exactly one good exposure the single-exposure branch is skipped, and the star falls through to the coadd.
+The coadd only runs for <code>collate1d_SN &lt; 30</code> (<code>dmost_coadd_emcee.py:475</code>), and when it runs it must
+also pass its own skew/kurtosis/acceptance cut. If either fails, the star gets no velocity even though one exposure
+gave a good measurement. For single-exposure masks (<code>nexp = 1</code>) this means <em>every</em> star with S/N&nbsp;&gt;&nbsp;30 is lost.</p>
+
+<h3>Size of the effect (all 699 per-mask dmost files in <code>data_pypeit_v1.9</code>)</h3>
+<table>
+<tr><th></th><th class="num">Masks</th><th class="num">Stars</th><th class="num">Lost (1 good exp, no v)</th><th class="num">of which S/N &gt; 30 (coadd never run)</th><th class="num">of which coadd ran but failed</th></tr>
+<tr><td><code>nexp = 1</code></td><td class="num">19</td><td class="num">1458</td><td class="num">173</td><td class="num">140</td><td class="num">33</td></tr>
+<tr><td><code>nexp &ge; 2</code></td><td class="num">680</td><td class="num">57326</td><td class="num">520</td><td class="num">111</td><td class="num">409</td></tr>
+<tr><td><b>Total</b></td><td></td><td class="num">58784</td><td class="num"><b>693</b></td><td class="num">251</td><td class="num">442</td></tr>
+</table>
+<p>Worst single masks: 6624c1 (54 lost, 51 with S/N&nbsp;&gt;&nbsp;30), 5272c2 (24), M32RA2 (21), n6528a (20), m22 (17), Pal13-8 (17).</p>
+
+<h3>Proposed change</h3>
+<pre>if (use_coadd == 0) &amp; (good_exp &gt;= 1):</pre>
+<p>With one good exposure the "weighted mean" is that exposure, with the same systematic error model
+(<code>sys_mask_mult = 1.4</code>, <code>sys_mask_flr = 1.1</code>). The coadd preference for masks where
+&le;&nbsp;half of the exposures are good is unchanged, as is the switch to the coadd when the combined error exceeds 10&nbsp;km/s.</p>
+
+<h3>Examples</h3>
+<p>Pages from the existing emcee QA PDFs (<code>QA/emcee_&lt;mask&gt;_&lt;exp&gt;.pdf</code>, <code>QA/coadd_emcee_&lt;mask&gt;.pdf</code>):
+for each exposure, then the coadd, the v and w chains followed by the spectrum (black) and model (red).
+Note the QA title's "err" is the full 16&ndash;84% width, twice the stored <code>emcee_v_err</code>.</p>
+<table>
+<tr><th>Star</th><th>S/N</th><th>Exposures (v, good?)</th><th>Coadd</th><th>Reading</th></tr>
+<tr><td>6624c1 20169</td><td class="num">206</td><td>114.8 &plusmn; 0.03 &#10003;</td><td>not run (S/N&nbsp;&gt;&nbsp;30)</td><td>Clean fit, w&nbsp;=&nbsp;0.4. Lost only because of the &gt;&nbsp;1 rule.</td></tr>
+<tr><td>a17p90 05735</td><td class="num">12.6</td><td>&minus;534.1 &#10007;, &minus;541.3 &#10007;, &minus;545.2 &#10003;</td><td>&minus;522.8 &#10007;</td><td>Rejected exposures have <b>w pinned at the &minus;40 prior edge</b> (coadd at &minus;60, its edge); f_acc&nbsp;0.66 fails the 0.69 cut. The pinned fits are shifted by 4&ndash;22&nbsp;km/s relative to the free one (w&nbsp;=&nbsp;&minus;22).</td></tr>
+<tr><td>n7078e 67584</td><td class="num">28.8</td><td>&minus;50.2 &#10003;, &minus;56.6 &#10007;, &minus;55.1 &#10007;</td><td>&minus;153.2 &#10007;</td><td>Rejected exposures agree with the good one; they fail because <b>a few walkers are stuck in a secondary mode</b> (~&minus;165 or +170), inflating skew/kurtosis. The coadd is bimodal.</td></tr>
+<tr><td>M32RA2 AGB28717</td><td class="num">8.4</td><td>698.7 &#10007;, 677.1 &#10007;, 348.6 &#10003;</td><td>707.6 &#10007;</td><td>Poor template match. Two exposures and the coadd run to the <b>v prior edge</b> (+700/+800 plus vhelio). The single "good" value is plausible but unconfirmed: the case the &gt;&nbsp;1 rule protects against.</td></tr>
+</table>
+<p><img src="velocity_review_figs/B1_6624c1_20169.png" style="width:100%" alt="6624c1 20169 QA"></p>
+<details><summary>a17p90 05735 (w at prior edge)</summary><img src="velocity_review_figs/B1_a17p90_05735.png" style="width:100%" alt="a17p90 05735 QA"></details>
+<details><summary>n7078e 67584 (stuck walkers)</summary><img src="velocity_review_figs/B1_n7078e_67584.png" style="width:100%" alt="n7078e 67584 QA"></details>
+<details><summary>M32RA2 AGB28717 (v at prior edge)</summary><img src="velocity_review_figs/B1_M32RA2_AGB28717.png" style="width:100%" alt="M32RA2 AGB28717 QA"></details>
+<p>In the multi-exposure cases, exposures are rejected mostly for fitting problems (w or v pinned at a prior edge,
+stuck walkers), not because the spectra are bad. These are added as B9 and B10.</p>
+
+<h3>Question for discussion</h3>
+<p>Was requiring two good exposures intentional for <code>nexp &ge; 2</code> masks, as protection against a single
+exposure that passes the emcee cuts but is wrong? If so, an alternative is <code>good_exp &gt;= 1</code> only when
+<code>nexp == 1</code> or when the coadd is unavailable/failed, and keep <code>&gt; 1</code> otherwise.</p>
+
+<div class="decision"><b>Decision (2026-12-08):</b> approved, <code>good_exp &gt;= 1</code> everywhere. Stars with
+<code>v_nexp = 1</code> on multi-exposure masks can be filtered downstream if needed; B9 and B10 address the
+underlying reasons exposures fail. Implemented on branch <code>velocity-review</code>.</div>
+
+<!-- ================================================================== -->
+<h2 id="B2">B2 &middot; Single-exposure walkers start offset by vhelio <span class="status accepted">approved</span></h2>
+<p><code>dmost_emcee.py:253&ndash;255</code>, <code>run_emcee_single()</code></p>
+
+<h3>Correction to the original suggestion</h3>
+<p>The original note said the continuum fit used a heliocentric guess. The opposite is true. <code>chi2_v</code> comes from
+<code>dmost_chi2_template</code>, which fits the collate1d coadd and never adds <code>vhelio</code>, so <code>chi2_v</code> is in
+the <b>observed frame</b>. Empirical check over 264 masks with |vhelio|&nbsp;&gt;&nbsp;15&nbsp;km/s: <code>chi2_v &minus; v_helio</code>
+versus <code>vhelio</code> has slope &minus;0.98 (&minus;1 expected for observed frame, 0 for heliocentric).</p>
+<table>
+<tr><th>Use of chi2_v</th><th>Code</th><th>Frame needed</th><th>Correct?</th></tr>
+<tr><td>Single-exposure walker start</td><td><code>dmost_emcee.py:255</code>: <code>chi2_v &minus; vhelio</code></td><td>observed</td><td><b>No</b>, off by &minus;vhelio</td></tr>
+<tr><td>Single-exposure continuum fit</td><td><code>dmost_emcee.py:399</code>: <code>chi2_v</code></td><td>observed</td><td>Yes</td></tr>
+<tr><td>Coadd walker start and continuum fit</td><td><code>dmost_coadd_emcee.py:214, 345</code>: <code>chi2_v</code></td><td>observed</td><td>Yes</td></tr>
+</table>
+
+<h3>Size of the effect</h3>
+<p>None measurable. Over 116,826 exposure fits (S/N&nbsp;&gt;&nbsp;3), the fraction passing the emcee cuts does not depend on
+|vhelio| (0&ndash;35&nbsp;km/s) in any S/N bin, and the median burn-in stays at the 75-step floor: the walkers cover the
+extra offset during burn-in.</p>
+
+<h3>Proposed change</h3>
+<pre># chi2_v IS MEASURED ON THE collate1d COADD IN THE OBSERVED FRAME -- NO vhelio
+vguess    = slits['chi2_v'][arg]</pre>
+<p>Correctness and clarity only; no expected change in results.</p>
+<div class="decision"><b>Decision (2026-12-08):</b> approved as described. Implemented on branch <code>velocity-review</code>.</div>
+
+<h2 id="B3">B3 &middot; Single-exposure continuum fit weights by ivar, not &radic;ivar <span class="status accepted">approved</span></h2>
+<p><code>dmost_emcee.py:91</code>, <code>get_poly_fit()</code>: <code>np.polyfit(..., w=ivar[m])</code>. <code>np.polyfit</code> expects
+weights of 1/&sigma; (it squares them), so this weights pixels by 1/&sigma;<sup>4</sup>. The coadd version
+(<code>dmost_coadd_emcee.py:95</code>) correctly uses <code>np.sqrt(ivar[m])</code>.</p>
+
+<h3>Test (del1A, all 4 exposures, 192 good fits with S/N&nbsp;&gt;&nbsp;5)</h3>
+<p>For each exposure fit: continuum from the stored emcee solution with each weighting, then the maximum-likelihood (v,&nbsp;w)
+with that continuum held fixed, exactly as in the sampler. Script: <code>scratchpad/vreview/b3_test.py</code>.</p>
+<table>
+<tr><th>S/N</th><th class="num">N</th><th class="num">mean &Delta;v (&radic;ivar &minus; ivar)</th><th class="num">median |&Delta;v|</th><th class="num">median |&Delta;v| / &sigma;<sub>v</sub></th><th class="num">max |&Delta;v|</th></tr>
+<tr><td>5&ndash;10</td><td class="num">39</td><td class="num">&minus;0.098</td><td class="num">0.056</td><td class="num">0.022</td><td class="num">1.13</td></tr>
+<tr><td>10&ndash;20</td><td class="num">62</td><td class="num">&minus;0.016</td><td class="num">0.007</td><td class="num">0.009</td><td class="num">0.59</td></tr>
+<tr><td>20&ndash;50</td><td class="num">78</td><td class="num">&minus;0.005</td><td class="num">0.004</td><td class="num">0.012</td><td class="num">0.03</td></tr>
+<tr><td>&gt;&nbsp;50</td><td class="num">13</td><td class="num">&minus;0.004</td><td class="num">0.002</td><td class="num">0.015</td><td class="num">0.02</td></tr>
+</table>
+<p>All values in km/s. The effect is ~1&ndash;2% of the velocity error; the overall mean shift is &minus;0.03&nbsp;&plusmn;&nbsp;0.01&nbsp;km/s.
+The largest shift (1.1&nbsp;km/s) is a star with &sigma;<sub>v</sub>&nbsp;=&nbsp;11&nbsp;km/s. Not a source of the mask-level offsets.</p>
+
+<h3>Proposed change</h3>
+<pre>p  = np.polyfit(wave[m],flux[m]/conv_int_spec[m],npoly,w=np.sqrt(ivar[m]))</pre>
+<p>Correctness and consistency with the coadd code. If B4 replaces the fixed continuum with an analytic one, this
+function goes away and B3 is moot.</p>
+<div class="decision"><b>Decision (2026-12-08):</b> approved. Implemented on branch <code>velocity-review</code>.</div>
+
+<h2 id="B4">B4 &middot; Continuum polynomial: conditioning, and held fixed during sampling <span class="status modified">approved (b), with S2</span></h2>
+<p><code>dmost_emcee.py</code> <code>get_poly_fit()</code> / <code>mk_single_model()</code>. The continuum is a degree 5 (7 above S/N&nbsp;100)
+polynomial in raw wavelength, fit once at the starting guess (<code>chi2_v</code>, on a 10&nbsp;km/s grid, and the telluric w),
+then held fixed while v and w are sampled.</p>
+
+<h3>Test (del1A, 4 exposures, 192 good fits with S/N&nbsp;&gt;&nbsp;5)</h3>
+<p>Current method (post B2/B3) versus a Legendre polynomial in scaled wavelength re-solved by weighted least squares at every
+(v,&nbsp;w). Both maximized with the same optimizer from the stored emcee solution. Script: <code>scratchpad/vreview/b4_test.py</code>.</p>
+<table>
+<tr><th>S/N</th><th class="num">N</th><th class="num">mean &Delta;v (re-solved &minus; fixed)</th><th class="num">median |&Delta;v|</th><th class="num">median |&Delta;v| / &sigma;<sub>v</sub></th><th class="num">max |&Delta;v|</th><th class="num">&chi;&sup2;<sub>&nu;</sub> fixed / re-solved</th></tr>
+<tr><td>5&ndash;10</td><td class="num">39</td><td class="num">+0.331</td><td class="num">0.205</td><td class="num">0.072</td><td class="num">3.39</td><td class="num">1.554 / 1.553</td></tr>
+<tr><td>10&ndash;20</td><td class="num">62</td><td class="num">+0.058</td><td class="num">0.044</td><td class="num">0.058</td><td class="num">1.28</td><td class="num">1.583 / 1.581</td></tr>
+<tr><td>20&ndash;50</td><td class="num">78</td><td class="num">+0.012</td><td class="num">0.018</td><td class="num">0.043</td><td class="num">0.18</td><td class="num">1.820 / 1.820</td></tr>
+<tr><td>&gt;&nbsp;50</td><td class="num">13</td><td class="num">&minus;0.016</td><td class="num">0.012</td><td class="num">0.072</td><td class="num">0.11</td><td class="num">4.655 / 4.703</td></tr>
+</table>
+<ul>
+<li><b>Conditioning is not a problem in practice.</b> <code>np.polyfit</code> scales its columns internally; evaluating the raw-wavelength
+coefficients agrees with a scaled-wavelength fit to a median relative 8&times;10<sup>&minus;12</sup> (max 7&times;10<sup>&minus;9</sup>).</li>
+<li><b>Holding the continuum fixed matters little.</b> Velocity changes are 4&ndash;7% of &sigma;<sub>v</sub>; the overall mean is
++0.09&nbsp;&plusmn;&nbsp;0.02&nbsp;km/s, +0.33&nbsp;km/s at S/N&nbsp;5&ndash;10. Uncorrelated with how far the start guess was from the answer
+(rms 11.5&nbsp;km/s), and fit quality is unchanged.</li>
+<li><b>Cost:</b> 1.30&nbsp;ms per likelihood fixed, 1.69&nbsp;ms re-solved (+30%); S1 would reduce both.</li>
+<li>Not a source of the 1&ndash;3&nbsp;km/s mask-level offsets.</li>
+</ul>
+
+<h3>Options</h3>
+<ol type="a">
+<li><b>Re-solve the continuum at each (v,&nbsp;w)</b> (Legendre in scaled wavelength). Removes the dependence on the start guess,
+which matters most when <code>chi2_v</code> is poor (B11 edge cases, template mismatch); small speed cost.</li>
+<li><b>Keep the fixed continuum</b>, optionally refitting it once at the maximum-likelihood solution before sampling.</li>
+<li><b>No change.</b></li>
+</ol>
+<div class="decision"><b>Decision (2026-12-08):</b> option (b): keep the fixed continuum, refit once at the maximum-likelihood solution before sampling (the continuum depends only weakly on wavelength). Implement together with S2, which provides the maximum-likelihood fit; revisit then.</div>
+
+<h2 id="B5">B5 &middot; Rerunning emcee silently reuses old chains <span class="status accepted">approved</span></h2>
+<p><code>dmost_emcee.py</code> and <code>dmost_coadd_emcee.py</code>: <code>run_emcee_single()</code>, <code>test_emcee_exists()</code>;
+<code>scripts/run_dmost.py</code>.</p>
+<p>Each slit's chain is saved to <code>emcee/&lt;mask&gt;_&lt;objid&gt;.h5</code>, one group per exposure (or <code>coadd</code>). If that
+group exists the sampler is not run; the stored chain is read back and the statistics recomputed. This is useful for
+resuming after a crash, but:</p>
+<ol>
+<li><b><code>rerun_emcee=1</code> does not rerun the sampler.</b> It re-enters <code>run_emcee</code>, which finds the stored chains and
+reuses them, even if the template, telluric, flexure or the code itself has changed. <code>run_emcee(..., clobber=0)</code> and
+<code>run_coadd_emcee(..., clobber=0)</code> accept a <code>clobber</code> argument but never use it.</li>
+<li><b><code>rerun_coadd</code> is overridden.</b> <code>run_dmost.py:60</code> sets <code>rerun_coadd=0</code> just before testing it.</li>
+<li><b>The h5 file is left open.</b> <code>test_emcee_exists()</code> calls <code>h5py.File(filename)</code> without closing it.</li>
+<li><b>Missing <code>emcee/</code> directory crashes the run.</b> Only <code>run_dmost_mask_setup.py</code> creates it. The Del1 mask
+directories have none (and the 3 masks that do have one are empty: chains appear to be deleted after runs), so the sandbox
+run would fail at the first slit.</li>
+</ol>
+
+<h3>Proposed change</h3>
+<ul>
+<li>Pass <code>clobber</code> from <code>run_emcee</code>/<code>run_coadd_emcee</code> to <code>run_emcee_single</code>; when set, reset the
+backend and resample. <code>run_dmost(rerun_emcee=1)</code> / <code>(rerun_coadd=1)</code> pass <code>clobber=1</code>.</li>
+<li>Remove the <code>rerun_coadd=0</code> override.</li>
+<li><code>with h5py.File(filename, 'r') as f:</code> in <code>test_emcee_exists()</code>.</li>
+<li><code>os.makedirs(data_dir + '/emcee', exist_ok=True)</code> at the start of <code>run_emcee</code> and <code>run_coadd_emcee</code>.</li>
+</ul>
+<p>Default behaviour (resume from stored chains) is unchanged.</p>
+<div class="decision"><b>Decision (2026-12-08):</b> approved. Implemented on branch <code>velocity-review</code>; <code>test_emcee_exists</code> checked on a test chain file (missing file / missing group &rarr; run, stored group &rarr; reuse, file closed afterwards).</div>
+
+<h2 id="B6">B6 &middot; Short-variability &chi;&sup2; uses errors inconsistent with the mean <span class="status accepted">approved</span></h2>
+<p><code>dmost_combine_exp.py:15&ndash;48</code>, <code>set_short_var_flag()</code>. Exposure errors are scaled by 1.4 and a 0.3&nbsp;km/s
+floor is added in quadrature (<code>err2</code>). The weighted mean uses <code>err2</code>; the &chi;&sup2; uses <code>err</code>, without the floor:</p>
+<pre>err  = sys_mult * (emcee_v_err84 - emcee_v_err16)/2.
+err2 = err**2 + sys_exp_flr**2
+v_mean = np.average(emcee_v[m], weights=1/err2[m])
+chi2   = np.sum((emcee_v[m] - v_mean)**2 / err[m]**2)     # &lt;-- floor missing
+...  flag_short_var = 1 if log10(p) &lt; -4</pre>
+
+<h3>Size of the effect (all per-mask files, 38,099 stars with &ge;&nbsp;2 good exposures)</h3>
+<table>
+<tr><th>Per-exposure error (&times;1.4)</th><th class="num">Stars</th><th class="num">Flagged now</th><th class="num">Flagged with floor in &chi;&sup2;</th></tr>
+<tr><td>&lt;&nbsp;0.3 km/s</td><td class="num">2,330</td><td class="num">17.0%</td><td class="num">4.3%</td></tr>
+<tr><td>0.3&ndash;1</td><td class="num">5,774</td><td class="num">3.3%</td><td class="num">2.2%</td></tr>
+<tr><td>1&ndash;3</td><td class="num">10,352</td><td class="num">1.3%</td><td class="num">1.3%</td></tr>
+<tr><td>&gt;&nbsp;3</td><td class="num">19,643</td><td class="num">1.6%</td><td class="num">1.5%</td></tr>
+<tr><td><b>All</b></td><td class="num">38,099</td><td class="num">1,029 (2.70%)</td><td class="num">663 (1.74%)</td></tr>
+</table>
+<p>The 366 stars that lose the flag have a median exposure-to-exposure range of 1.2&nbsp;km/s and median per-exposure error
+0.15&nbsp;km/s: bright stars flagged because the floor was left out, not binaries. Without the floor, one in six of the
+brightest stars is flagged variable. These flags feed the combined variability flag and hence <code>Pmem_novar</code>.</p>
+
+<h3>Proposed change</h3>
+<pre>chi2   = np.sum((emcee_v[m] - v_mean)**2 / err2[m])</pre>
+<p>Remaining question, not part of this fix: even with the floor, 4.3% of the brightest stars are flagged, well above the
+10<sup>&minus;4</sup> false-positive rate the threshold implies. Either real short-period binaries are common among them, or the
+0.3&nbsp;km/s exposure-to-exposure floor (Paper I) is too small for the current reductions.</p>
+<div class="decision"><b>Decision (2026-12-08):</b> approved. Implemented on branch <code>velocity-review</code>. The within-mask exposure floor is expected to be small, but 0.3&nbsp;km/s may be too low: recalculate it after the pipeline rerun (follow-up F1).</div>
+
+<h2 id="B7">B7 &middot; Multi-night coadds use the mean heliocentric correction <span class="status accepted">approved</span></h2>
+<p><code>dmost_coadd_emcee.py:269&ndash;276</code>. The collate1d coadd combines all exposures in the mask directory in the observed
+frame; the coadd velocity is then corrected with <code>mean(vhelio)</code>. If the exposures span nights, their vhelio differ,
+so the coadded lines are smeared, and the mean (unweighted) correction differs from the S/N-weighted one the coadd effectively has.</p>
+
+<h3>Size of the effect (699 per-mask files)</h3>
+<table>
+<tr><th></th><th class="num">Masks</th><th class="num">Median vhelio range</th><th class="num">Max range</th><th class="num">Stars with coadd velocity</th></tr>
+<tr><td>Exposures from 1 night</td><td class="num">576</td><td class="num">0.07 km/s</td><td class="num">0.55</td><td class="num">7,391</td></tr>
+<tr><td>Exposures from 2+ nights</td><td class="num">123</td><td class="num">0.20 km/s</td><td class="num">37.2</td><td class="num">1,749</td></tr>
+</table>
+<p>Only 14 masks have a vhelio range above 1&nbsp;km/s, with 136 coadd velocities between them. The worst cases combine exposures
+months apart: n5272f (37.2&nbsp;km/s range, 103 days), Peg3-1 (35.5), 5897ar (28.5), for6 (27.3), leo4-2 (16.7, 20 coadd stars),
+n5053r (12.8), scl3 (9.0). For most multi-night masks the nights are consecutive and the range is &lt;&nbsp;1&nbsp;km/s, which is negligible.</p>
+
+<h3>Options</h3>
+<ol type="a">
+<li><b>Split those masks by night</b> into separate directories, as already done for u3u1r1/u3u1r1N1 and del1c1/del1c1_N1. No
+code change; the combine step treats them as separate masks.</li>
+<li><b>Guard in code:</b> if the vhelio range within a mask exceeds a threshold (e.g. 2&nbsp;km/s), set <code>coadd_good = 0</code> and log a
+warning, so smeared coadds are never used. Affected stars keep a velocity only if a single exposure is good (more likely after B1).</li>
+<li><b>Shift each exposure to the heliocentric frame before coadding.</b> Correct, but changes the collate1d/flexure step
+(<code>dmost_flexure.py</code>) and the observed-frame assumption used by <code>chi2_v</code> and the EW code; larger change.</li>
+</ol>
+<h3>Decision so far: split masks whose exposures are separated by more than 3 days</h3>
+<p>Ten masks meet that rule (from the per-mask files; groups are runs of exposures with no gap &gt;&nbsp;3&nbsp;days):</p>
+<table>
+<tr><th>Mask</th><th class="num">nexp</th><th class="num">vhelio range</th><th>Exposure groups (first night, nexp)</th></tr>
+<tr><td>n5272f</td><td class="num">6</td><td class="num">37.2</td><td>2016-01-29 (3), 2016-05-11 (3)</td></tr>
+<tr><td>Peg3-1</td><td class="num">8</td><td class="num">35.5</td><td>2015-07-18 (5), 2015-10-05 (3)</td></tr>
+<tr><td>5897ar</td><td class="num">6</td><td class="num">28.5</td><td>2016-01-29 (3), 2016-05-11 (3)</td></tr>
+<tr><td>for6</td><td class="num">4</td><td class="num">27.3</td><td>2008-08-31 (3), 2008-11-25 (1)</td></tr>
+<tr><td>leo4-2</td><td class="num">11</td><td class="num">16.7</td><td>2013-03-11 (5), 2013-04-13 (6)</td></tr>
+<tr><td>n5053r</td><td class="num">6</td><td class="num">12.8</td><td>2016-01-29 (3), 2016-03-05 (3)</td></tr>
+<tr><td>scl3</td><td class="num">3</td><td class="num">9.0</td><td>2008-08-04 (1), 2008-08-31 (2)</td></tr>
+<tr><td>colia</td><td class="num">5</td><td class="num">3.3</td><td>2019-02-06 (3), 2019-03-12 (2)</td></tr>
+<tr><td>Balb1</td><td class="num">4</td><td class="num">2.2</td><td>2022-09-23 (2), 2022-09-28 (2)</td></tr>
+<tr><td>uss-1</td><td class="num">4</td><td class="num">0.4</td><td>2012-04-19 (3), 2012-04-23 (1)</td></tr>
+</table>
+
+<h3>Problems with the current way splits are tracked</h3>
+<ul>
+<li>Splits are separate rows in the Google-sheet mask list, with the sister epoch's date in <code>Comments</code>. Nothing links the rows
+or records the physical mask.</li>
+<li>Suffixes are inconsistent (<code>u3u1r1N1</code>, <code>del1c1_N1</code>, directory <code>u3u1r1_N3</code>) and collide with real mask names
+that already end in <code>_1</code>&hellip;<code>_9</code> or <code>N1</code> (N147_1, N205_1, LIN1_1).</li>
+<li><b>The 2025 epoch of u3u1r1 is missing from the combined UNI1 data.</b> <code>read_dmost_files</code> globs
+<code>*&lt;MaskName&gt;/dmost/dmost*&lt;MaskName&gt;.fits</code>; the <code>u3u1r1N1</code> directory holds <code>dmost_u3u1r1.fits</code>, so it
+never matches (and no stage2 file exists for it). UNI1 <code>dmost_alldata</code> lists only Uno1r1 and u3u1r1.</li>
+<li>The sheet's <code>Multi-Night</code> column is unused and has no meaning (confirmed).</li>
+</ul>
+
+<h3>Proposed tracking scheme</h3>
+<ol>
+<li><b>Name:</b> each night group gets its own directory <code>&lt;mask&gt;_&lt;YYYYMMDD&gt;</code> (UT date of the group's first night), e.g. <code>n5272f_20160129</code>, <code>n5272f_20160511</code>. Unambiguous, self-describing, sortable; applied to every group of a
+split mask, including the first.</li>
+<li><b>Files inside:</b> the mask is run under its split name, so <code>mask['maskname']</code> is <code>&lt;mask&gt;_&lt;YYYYMMDD&gt;</code>
+and the dmost, telluric, chain and QA file names follow it. <b>No extra column</b> (revised 2026-12-08 at the user's request): the
+physical mask is <code>maskname</code> with the <code>_&lt;8 digits&gt;</code> suffix removed, and <code>deimos_maskname</code> (spec1d
+<code>TARGET</code> header) also records it. Only the marz lookup (<code>dmost_create_maskfile.py:291</code>) needs the physical name; it strips the suffix.</li>
+<li><b>Mask list (sheet):</b> one row per group with <code>MaskName</code> = <code>&lt;mask&gt;_&lt;date&gt;</code> and
+<code>DateObs</code> = that group's date; no new column. The original single row is marked <code>pypeit_redux = S</code>, which
+<code>combine_masks</code> already skips.</li>
+<li><b>Check script</b> (<code>scripts/check_mask_splits.py</code>), run before each combine:
+  <ul><li>lists any mask whose exposures span &gt;&nbsp;3&nbsp;days (should be none after splitting);</li>
+  <li>lists sheet rows with no matching dmost file and dmost files with no sheet row (would have caught u3u1r1N1);</li>
+  <li>checks that each split group's parent (name minus the date suffix) is marked <code>S</code> and the groups' exposures do not overlap.</li></ul></li>
+<li><b>Guard in code</b> (option b): if a mask's exposures span &gt;&nbsp;3&nbsp;days, <code>run_coadd_emcee</code> logs a warning and sets
+<code>coadd_good = 0</code>, so a missed split never yields a smeared coadd velocity.</li>
+<li><b>Existing splits</b> renamed to the scheme: <code>u3u1r1N1 &rarr; u3u1r1_20250402</code>, <code>u3u1r1 &rarr; u3u1r1_20260308</code>,
+<code>u3u1r1_N3 &rarr; u3u1r1_20260308</code>, <code>del1c1_N1 &rarr; del1c1_20250402</code>, <code>del1c1 &rarr; del1c1_20260630</code>.</li>
+</ol>
+<h3>String widths and current naming (checked 2026-12-08)</h3>
+<ul>
+<li><b>Per-mask file:</b> <code>mask['maskname']</code> is created 8 characters wide (<code>dmost_create_maskfile.py:38</code>) and is set to the
+name <code>run_dmost</code> is called with, i.e. the directory name. A split name such as <code>u3u1r1_20250402</code> (15 characters) would be
+truncated, and <code>mask['maskname']</code> is also used to build the emcee chain, QA and marz file names. <b>Widen to 32.</b></li>
+<li><b>Combined file:</b> <code>masknames</code> (the "+"-joined list of masks per star) is 62 characters
+(<code>dmost_combine_masks.py:47</code>); it already truncates 5 M32 stars, and longer split names would truncate more often.
+<b>Widen to 256.</b> The per-slit <code>maskname</code> column there is sized from its contents and needs no change.</li>
+<li><code>deimos_maskname</code> (17 characters) holds the physical slitmask name from the spec1d header (<code>TARGET</code>) and is unaffected.</li>
+<li><b>How the existing splits were run:</b> 7 per-mask files have a <code>maskname</code> different from their directory, including
+<code>u3u1r1N1</code> and <code>del1c1_N1</code> (both run as the physical mask name, so their files are <code>dmost_u3u1r1.fits</code>
+and <code>dmost_del1c1.fits</code>), plus And24_2010, old_And24, and24, And6B. The marz files are per physical mask
+(<code>marz_u3u1r1_MG.mz</code>, <code>marz_del1c1_MG.mz</code>), with one extra <code>marz_u3u1r1_N1.mz</code>.</li>
+<li><b>Code change:</b> run split directories with their split name (so the dmost file, chain and QA names follow the directory),
+and have the marz lookup strip the date suffix. No <code>parent_mask</code> column.</li>
+</ul>
+<div class="decision"><b>Decision (2026-12-08):</b> split masks whose exposures are separated by more than 3 days, using the tracking
+scheme above with an underscore: <code>&lt;mask&gt;_&lt;YYYYMMDD&gt;</code>. The suffix is always <code>_</code> plus exactly 8 digits at the end of the
+name; the parent mask is the name with that suffix removed (<code>leo4-2_20130311</code> &rarr; <code>leo4-2</code>). Checked: no existing
+MaskName ends in <code>_&lt;8 digits&gt;</code>, and the combine glob matches each MaskName to exactly one directory. The sheet's
+<code>Multi-Night</code> column is unused and has no meaning; no new column is needed. Sheet edits are made by
+hand. Code pieces (check script, coadd guard, marz-lookup suffix strip, wider name columns) to be implemented; directory splits to
+be done first in the sandbox.</div>
+
+<h2 id="B8">B8 &middot; Minor: hard-coded zero point, mismatched priors, no RNG seed <span class="status modified">approved (modified)</span></h2>
+
+<h3>(a) Velocity zero point</h3>
+<p><code>zp = 0.1</code> km/s is subtracted from every exposure and coadd velocity: <code>dmost_emcee.py:321</code>,
+<code>dmost_coadd_emcee.py:267</code>, and again as a literal <code>- 0.1</code> in the corner plot (<code>dmost_emcee.py:209</code>).
+It was added in commit <code>6351d5b</code> ("add zeropoint", 2025-04-29) and comes from a comparison with Gaia and APOGEE velocities.
+<b>Proposal:</b> define it once (<code>dmost_utils.VELOCITY_ZP</code>) with a comment giving its origin, and use that constant in all three places.
+The value does not change.</p>
+
+<h3>(b) Priors</h3>
+<table>
+<tr><th></th><th class="num">v prior</th><th class="num">w prior</th></tr>
+<tr><td>Single exposure</td><td class="num">&plusmn;800 km/s</td><td class="num">&plusmn;40 (&plusmn;0.8 &Aring;)</td></tr>
+<tr><td>Coadd</td><td class="num">&plusmn;700 km/s</td><td class="num">&plusmn;60 (&plusmn;1.2 &Aring;)</td></tr>
+</table>
+<p>From the stage2 files (693 masks; 154,756 exposure fits, 39,369 coadd fits): 94 coadd velocities lie beyond |v|&nbsp;=&nbsp;650, and
+11 good exposure velocities beyond |v<sub>helio</sub>|&nbsp;=&nbsp;700. 846 coadd fits (2.1%) have |w|&nbsp;&gt;&nbsp;40, outside the single-exposure prior.
+<b>Proposal:</b> use v&nbsp;&isin;&nbsp;&plusmn;800 for both (the fit is in the observed frame, and the template grid is widened under B11).
+Leave w to B9, which deals with w at the prior edge.</p>
+
+<h3>(c) Reproducibility</h3>
+<p>The walker start uses the global <code>np.random</code>, and emcee seeds its own generator from the global state, so rerunning a
+mask gives slightly different velocities, and the result depends on slit order (which would change with parallel slits, S4).
+<b>Proposal:</b> seed each fit from a hash of mask name, object ID and exposure name (<code>zlib.crc32</code>): make the walkers
+with <code>np.random.RandomState(seed)</code> and set <code>sampler.random_state</code> from it (emcee 3.1.6 supports this). Reruns then
+reproduce exactly, independent of slit order.</p>
+<div class="decision"><b>Decision (2026-12-08):</b>
+(a) approved: <code>dmost_utils.VELOCITY_ZP = 0.1</code>, used in all three places; recompute it with Gaia DR4 and APOGEE after the rerun (follow-up F3).
+(b) modified: v prior &plusmn;800&nbsp;km/s for the coadd as well; w priors unchanged (&plusmn;40 exposure, &plusmn;60 coadd).
+(c) approved: each fit is seeded with <code>dmost_utils.emcee_seed(maskname, objid, fname or 'coadd')</code> (crc32), used for the walker start
+and for emcee's own moves via <code>sampler.random_state</code>. Tested: two runs give identical chains, independent of the global numpy state.
+Implemented on branch <code>velocity-review</code>.</div>
+
+<h2 id="B9">B9 &middot; The w prior and fits pinned at its edge <span class="status modified">partly decided</span></h2>
+<p>w shifts the full model (star &times; telluric) in units of 0.02&nbsp;&Aring;, to absorb the offset of a star from the slit centre.
+Its prior (&plusmn;40 exposure, &plusmn;60 coadd) is meant to bound the physical range of that offset. Data: 153,527 exposure fits
+and 38,404 coadd fits from the stage2 files (scripts copied to <code>velocity_review_figs/b9_collect.py</code>, <code>b9_scan.py</code>).</p>
+
+<h3>1. The prior against real slit-centering shifts</h3>
+<table>
+<tr><th>Slit width</th><th class="num">Fits (S/N&gt;10)</th><th class="num">w 1%</th><th class="num">median</th><th class="num">99%</th><th class="num">|w|&gt;35</th><th class="num">good, all</th><th class="num">good, |w|&gt;35</th></tr>
+<tr><td>0.70&Prime;</td><td class="num">41,759</td><td class="num">&minus;14.8</td><td class="num">&minus;0.4</td><td class="num">18.6</td><td class="num">0.74%</td><td class="num">97.6%</td><td class="num">3%</td></tr>
+<tr><td>0.75&Prime;</td><td class="num">4,104</td><td class="num">&minus;18.9</td><td class="num">&minus;0.1</td><td class="num">23.2</td><td class="num">0.80%</td><td class="num">98.4%</td><td class="num">12%</td></tr>
+<tr><td>0.80&Prime;</td><td class="num">728</td><td class="num">&minus;19.8</td><td class="num">&minus;3.2</td><td class="num">40.0</td><td class="num">3.98%</td><td class="num">92.3%</td><td class="num">3%</td></tr>
+<tr><td>1.00&Prime;</td><td class="num">5,006</td><td class="num">&minus;23.3</td><td class="num">&minus;2.0</td><td class="num">21.5</td><td class="num">0.28%</td><td class="num">99.1%</td><td class="num">43%</td></tr>
+</table>
+<p>Within a mask, w scatters by 4.4 units (median std; 0.09&nbsp;&Aring;, about 3&nbsp;km/s). Mask-median w lies between &minus;7 and +5 for 90%
+of the 435 masks. The 1.0&Prime; slits are only slightly wider in w than the 0.7&Prime; slits. Real slit-centering shifts therefore stay
+well inside &plusmn;40 for every slit width; the prior is not limiting them.</p>
+
+<h3>2. What the pinned fits are</h3>
+<p>1,153 exposure fits have |w|&nbsp;&gt;&nbsp;38, on 130 masks, but they concentrate on a few: TriS_2 (317), TriS_3 (206), a17p90 (135),
+M32RA2 (124), 5897l1 (59), 511TrS (25), ec2_0 (25). On TriS_2 and TriS_3 every exposure has median w&nbsp;=&nbsp;39.9; M32RA2 has two
+exposures pinned and the third at w&nbsp;=&nbsp;5. A likelihood scan over w&nbsp;=&nbsp;&minus;100&hellip;150 (best v at each w) finds where the data want w:</p>
+<table>
+<tr><th>Mask</th><th>Exposure</th><th>Star</th><th class="num">S/N</th><th class="num">stored w</th><th class="num">best w</th><th class="num">&Delta;lnL vs w=40</th></tr>
+<tr><td>del1A (control)</td><td>1</td><td>targ9287_halo1</td><td class="num">239</td><td class="num">0.9</td><td class="num">0</td><td class="num">&mdash;</td></tr>
+<tr><td>del1A (control)</td><td>1</td><td>targ9968_mem</td><td class="num">111</td><td class="num">0.7</td><td class="num">0</td><td class="num">&mdash;</td></tr>
+<tr><td>TriS_2</td><td>1</td><td>4 stars</td><td class="num">16&ndash;24</td><td class="num">40</td><td class="num">120&ndash;133</td><td class="num">1,700&ndash;3,400</td></tr>
+<tr><td>TriS_3</td><td>1</td><td>2 stars</td><td class="num">23&ndash;36</td><td class="num">40</td><td class="num">100&ndash;130</td><td class="num">2,100&ndash;9,600</td></tr>
+<tr><td>5897l1</td><td>1</td><td>3 stars</td><td class="num">122&ndash;188</td><td class="num">&minus;23, 40, 40</td><td class="num">78&ndash;148</td><td class="num">2,400&ndash;18,700</td></tr>
+<tr><td>M32RA2</td><td>2</td><td>3 stars</td><td class="num">30&ndash;81</td><td class="num">40</td><td class="num">&ge;150 (scan edge)</td><td class="num">3,600&ndash;9,100</td></tr>
+<tr><td>M32RA2</td><td>3</td><td>2 stars</td><td class="num">38</td><td class="num">3, 8</td><td class="num">2.5, 7.5</td><td class="num">&mdash;</td></tr>
+</table>
+<p>The scan recovers the stored w on the control mask. On the pinned masks the data want shifts of 2&ndash;3&nbsp;&Aring; (w&nbsp;=&nbsp;100&ndash;150),
+the same for every star in an exposure. That is far beyond any slit-centering offset: it is a wavelength-calibration error of the whole
+exposure (arc solution or flexure correction), which w is absorbing because it shifts everything. The telluric step cannot see it
+either: it searches w only within &plusmn;0.5&nbsp;&Aring; (&plusmn;25).</p>
+
+<h3>3. Effect on velocities</h3>
+<ul>
+<li><b>Biased velocities are already rejected.</b> Only 6 of the 1,153 pinned exposure fits pass <code>emcee_good</code>, and those 6 agree
+with the star's other exposures (median |&Delta;v|&nbsp;=&nbsp;2&nbsp;km/s, 0.8&sigma;). No pinned coadd fit (|w|&nbsp;&gt;&nbsp;58, 294 fits) passes.
+Pinned fits are not a source of the mask-level offsets.</li>
+<li><b>The cost is lost stars:</b> TriS_2 keeps 3 of 77 star velocities, TriS_3 0 of 73, 5897l1 8 of 53; M32RA2 keeps 96 of 155,
+mostly from its one good exposure.</li>
+<li>At w&nbsp;=&nbsp;40, v absorbs the remaining shift: on these masks v differs by 40&ndash;150&nbsp;km/s from v at the best w.</li>
+</ul>
+
+<h3>Proposal</h3>
+<ol>
+<li><b>Keep the w priors</b> (&plusmn;40, &plusmn;60) as the physical bound on slit centering: real stars sit well inside them at every slit width.
+No slit-width scaling is needed by the data.</li>
+<li><b>Flag exposures with a calibration offset.</b> After the emcee step, if the median w of the S/N&nbsp;&gt;&nbsp;10 stars in an exposure is
+beyond &plusmn;30, or more than 25% of them have |w|&nbsp;&gt;&nbsp;38, set a new <code>mask['flag_wave_offset']</code> and log a warning. The B7 check
+script lists flagged masks.</li>
+<li><b>Fix the cause upstream</b>, in the sandbox: examine the arc solution and flexure correction for TriS_2, TriS_3, a17p90, M32RA2
+(exposures 1&ndash;2), 5897l1, 511TrS and ec2_0. Correcting the wavelengths there recovers several hundred velocities.</li>
+<li><b>Not proposed now:</b> measuring each exposure's offset with a wide w scan of its brightest stars, then centring the per-star w prior on
+that offset. It would recover these masks automatically, but would hide calibration errors that should be fixed at the source. Revisit if (3)
+finds offsets that cannot be fixed upstream.</li>
+<li>No extra edge cut in <code>emcee_good</code>: the existing cuts already reject pinned fits.</li>
+</ol>
+<div class="decision"><b>Decision (2026-12-08):</b> keep the w priors unchanged (&plusmn;40 exposure, &plusmn;60 coadd). The
+<code>flag_wave_offset</code> flag is <b>deferred</b>: first explore the stuck masks (TriS_2, TriS_3, a17p90, M32RA2, 5897l1, 511TrS, ec2_0), after
+B10 and B11, which may resolve some of them. No code change yet.</div>
+
+<h2 id="B10">B10 &middot; Why good-looking fits fail <code>emcee_good</code> <span class="status accepted">approved</span></h2>
+<p>Originally: walkers stuck in a secondary mode (n7078e 67584, which cannot be rerun until its spec1d files are downloaded). Data: 51,654
+exposure fits with S/N&nbsp;&gt;&nbsp;10 from the stage2 files; 1,150 (2.2%) fail. Leaving out the 350 with w at the prior edge (B9):</p>
+<ul>
+<li><b>642 fail on acceptance fraction</b> (median 0.54). Their velocities differ from the star's other exposures by a median of 14&nbsp;km/s.</li>
+<li><b>158 fail only on shape</b> (|skew| or |kurtosis| &ge; 1, f_acc &gt; 0.69), mostly kurtosis.</li>
+</ul>
+<p>The acceptance fraction is very tightly distributed: well-behaved fits have 0.706&ndash;0.714 (5th&ndash;75th percentile). Fits with otherwise
+normal shape but f_acc 0.65&ndash;0.69 are off by a median 7&ndash;21&nbsp;km/s. <b>The f_acc&nbsp;&gt;&nbsp;0.69 cut is working.</b></p>
+
+<h3>Test reruns (in memory, seeded, current code including B2)</h3>
+<p>Three versions of each fit: <i>current</i> (walkers within &plusmn;25&nbsp;km/s of chi2_v); <i>pruned</i> (same chains, dropping walkers whose mean
+lnP is &gt;&nbsp;10 below the median walker); <i>ML start</i> (coarse v grid over &plusmn;790&nbsp;km/s, Nelder&ndash;Mead, continuum refit at the optimum, small ball).
+Script: <code>velocity_review_figs/b10_test.py</code>.</p>
+<table>
+<tr><th>Mask, exp, star</th><th class="num">S/N</th><th>Stored</th><th>Current code</th><th>Pruned / ML start</th><th class="num">v, other exposures</th></tr>
+<tr><td>6624e 0 24303</td><td class="num">247</td><td>fail (v &minus;86.2)</td><td><b>pass</b>, v &minus;86.2</td><td>same</td><td class="num">&minus;84.4</td></tr>
+<tr><td>6624e 2 24308</td><td class="num">294</td><td>fail (f_acc 0.68)</td><td><b>pass</b>, v 126.8</td><td>same</td><td class="num">127.0</td></tr>
+<tr><td>7089c 1 Stet-M2-S460</td><td class="num">243</td><td>fail (kurt 2.5)</td><td><b>pass</b>, v &minus;5.5</td><td>same</td><td class="num">&minus;5.7</td></tr>
+<tr><td>7099m8 2 N7099-S163</td><td class="num">363</td><td>fail, v &minus;181.8</td><td>fail (f_acc 0.69), v &minus;185.8 &plusmn;0.03</td><td>same</td><td class="num">&minus;186.3</td></tr>
+<tr><td>5897l3 2 Tes01-ESO-32</td><td class="num">293</td><td>fail (kurt 2.8)</td><td>fail (kurt 2.7), v 228.2 &plusmn;0.03</td><td>same</td><td class="num">228.2</td></tr>
+<tr><td>6341l2 2 Stet-M92-S2085</td><td class="num">193</td><td>fail</td><td>fail (kurt 2.0), v &minus;140.7 &plusmn;0.08</td><td>same</td><td class="num">&minus;127.1</td></tr>
+<tr><td>7078l1B 2 48120</td><td class="num">186</td><td>fail, v 497</td><td>fail, v 777</td><td>fail, v 777 / 788</td><td class="num">&minus;47.9</td></tr>
+<tr><td>7078l3B 0 38904</td><td class="num">189</td><td>fail, v 274</td><td>fail, v 274</td><td>fail, v 274 / 712</td><td class="num">&minus;95.9</td></tr>
+<tr><td>and6bS 0 PS_0393</td><td class="num">193</td><td>fail, v 21</td><td>fail, v &minus;27</td><td>fail, v &minus;27 / 309</td><td class="num">&minus;40.1</td></tr>
+</table>
+<p><b>Findings.</b></p>
+<ol>
+<li><b>No stuck walkers.</b> In the first six fits every walker's mean lnP is within 0.3 of the best: one mode only. Pruning changes nothing.</li>
+<li><b>B2 rescues fits.</b> Three of the nine stored failures pass with the current code, which starts the walkers at the right velocity.
+(B2 had no measurable effect on del1A, but it matters for these.)</li>
+<li><b>The shape cut rejects very precise fits.</b> At S/N&nbsp;&gt;&nbsp;200 the posterior is only 0.03&ndash;0.08&nbsp;km/s wide and has kurtosis &asymp;&nbsp;2,
+even with all walkers in one mode. Shape at that scale does not matter: it is far below the 0.3&nbsp;km/s exposure floor (likely from the
+piecewise-linear interpolation on the 0.02&nbsp;&Aring; &asymp; 0.7&nbsp;km/s model grid). Across all data, shape-only failures with
+v_err&nbsp;&lt;&nbsp;0.3&nbsp;km/s (91 fits, median S/N 190) agree with the star's other exposures to a median 0.5&nbsp;km/s; those with
+v_err&nbsp;&gt;&nbsp;1&nbsp;km/s (58 fits) are off by a median 13&nbsp;km/s and should fail.</li>
+<li><b>The real failures are in the likelihood, not the sampler.</b> For the last three fits the likelihood itself peaks hundreds of km/s from
+the true velocity (&Delta;lnP up to 10<sup>6</sup> between walkers): the spectrum or template is bad in that exposure. The ML start makes these
+worse, jumping to the spurious global peak. They are correctly rejected.</li>
+</ol>
+
+<h3>Proposal</h3>
+<ol>
+<li>No walker pruning and no ML start. (For S2: the ML start gave no benefit here.)</li>
+<li>Apply the skew/kurtosis test only when the velocity error is at least 0.3&nbsp;km/s (the exposure floor <code>sys_exp_flr</code>); keep
+f_acc&nbsp;&gt;&nbsp;0.69 always. In both <code>dmost_emcee</code> and <code>dmost_coadd_emcee</code>. Rescues about 90 high-S/N exposure fits.</li>
+<li>Revisit n7078e 67584 in the sandbox once its spec1d files are available.</li>
+</ol>
+<div class="decision"><b>Decision (2026-12-08):</b> approved. New <code>dmost_utils.emcee_is_good(skew, kurt, f_acc, v_err)</code>: the shape test applies only
+for v_err &ge; <code>EMCEE_SHAPE_ERR_MIN</code> = 0.3&nbsp;km/s; f_acc &gt; <code>F_ACC_MIN</code> = 0.69 always. Used for both <code>emcee_good</code> and
+<code>coadd_good</code>. No walker pruning, no ML start. n7078e 67584 to be revisited in the sandbox. Implemented on branch <code>velocity-review</code>.</div>
+
+<h2 id="B11">B11 &middot; Template velocity grid stops at &minus;500/+490 km/s <span class="status accepted">approved</span></h2>
+<p><code>dmost_chi2_template.py:382</code> scans <code>vrange = np.arange(-500, 500, 10)</code> km/s in the observed frame, for each of up to 198
+templates. The best template and <code>chi2_v</code> (the emcee starting velocity) come from this scan. A star outside the range gets
+<code>chi2_v</code> pinned at the edge, its template is chosen at the wrong velocity, and the emcee walkers start up to hundreds of km/s away
+(they are initialized within &plusmn;25&nbsp;km/s).</p>
+<h3>Size of the effect (stage2 files, 50,272 stars with a template fit)</h3>
+<ul>
+<li>796 stars (1.6%) have <code>chi2_v</code> at the edge: 653 at &minus;500, 143 at +490.</li>
+<li>Only 63% of them end with a velocity, against 91% of the other stars.</li>
+<li>Of the 500 edge stars that do have a velocity, 377 are really beyond |v|&nbsp;=&nbsp;500&nbsp;km/s (observed frame), 116 between 450 and 500, and 7 inside 450.</li>
+<li>Almost all are M31/M32 fields: a17p90 (55), M32RA2 (42), M32_5 (37), M32RD1 (36), M32_4 (36), M32RA1 (32), M32RC1 (30), M32RB1, M32RE1, M32RB2&hellip;</li>
+</ul>
+<p>a17p90 and M32RA2 are also among the stuck-w masks of B9; a wrong template and starting velocity may explain part of that.
+(M32RA2 exposures 1&ndash;2 still want w&nbsp;&ge;&nbsp;150 while exposure 3 is normal, so not all of it.)</p>
+<h3>Proposal</h3>
+<p><code>vrange = np.arange(-800, 801, 10)</code>: symmetric, matching the emcee v prior of &plusmn;800 (B8b), same 10&nbsp;km/s step. Cost: 161 instead of
+100 velocities per template, so the chi2 template step takes about 60% longer (the emcee steps dominate the total run time). For stars inside
+&plusmn;490 the result changes only if a spurious minimum beyond &plusmn;500 is deeper than the true one, which is possible at low S/N; the sandbox
+rerun will show whether that happens.</p>
+<div class="decision"><b>Decision (2026-12-08):</b> approved; <code>vrange = np.arange(-800, 801, 10)</code>. Implemented on branch <code>velocity-review</code>. Further template-matching changes are discussed in B12.</div>
+
+<h2 id="B12">B12 &middot; Improving the template match in <code>dmost_chi2_template.py</code> <span class="status accepted">approved (a&ndash;e)</span></h2>
+<p>The chi2 template step picks one template per star from the collate1d coadd; that template is used for every exposure fit and for the coadd
+fit, and <code>chi2_v</code> starts the walkers. Two symptoms in the stage2 files (36,059 stars with good velocities):</p>
+<ul>
+<li><b><code>chi2_v</code> is off by &plusmn;8&nbsp;km/s (16&ndash;84%) from the final velocity at every S/N</b>, and by more than 10&nbsp;km/s for about 25% of stars,
+even at S/N&nbsp;&gt;&nbsp;60. The 10&nbsp;km/s grid alone would give &plusmn;3&nbsp;km/s, so something systematic limits it.</li>
+<li><b>57% of stars with S/N&nbsp;&gt;&nbsp;30 are matched to log&nbsp;g&nbsp;=&nbsp;5 templates</b> (grid1 has log&nbsp;g 1, 3, 5 only), though most targets are giants.</li>
+</ul>
+
+<p><b>How the templates are built</b> (<code>notebooks/prepare_pheonix_templates.ipynb</code>): PHOENIX-ACES-AGSS-COND-2011 HiRes spectra,
+converted to air wavelengths, trimmed to 6000&ndash;9600&nbsp;&Aring;, and log-rebinned with <code>ppxf.log_rebin</code> (0.652&nbsp;km/s per pixel).
+No smoothing is applied there (the <code>smooth</code> array is only plotted), so the templates are at native PHOENIX resolution and all
+instrumental smoothing happens in dmoster. Grid 1 (S/N&nbsp;&ge;&nbsp;25): T<sub>eff</sub> 2500&ndash;8000&nbsp;K, [Fe/H] 0 to &minus;4, log&nbsp;g 1, 3, 5 only.</p>
+<h3>Issues found in the code</h3>
+<ol>
+<li><b>LSF smoothing assumes 0.02&nbsp;&Aring; template pixels.</b> The PHOENIX templates are uniform in log&nbsp;&lambda; (0.65&nbsp;km/s per pixel:
+0.0137&nbsp;&Aring; at 6300, 0.0185&nbsp;&Aring; at 8500), but <code>losvd_pix = fit_lsf/0.02</code>. Templates are smoothed 8% too little at the CaT and 31%
+too little at 6300&nbsp;&Aring;. The same expression is used in <code>dmost_emcee</code> and <code>dmost_coadd_emcee</code>. (The telluric grid is 0.02&nbsp;&Aring;,
+so its smoothing is right.)</li>
+<li><b>No telluric model.</b> The data contain telluric absorption; the template does not, although the emcee model multiplies the two. The chi2
+windows include water-affected regions (7350&ndash;7550, 8170&ndash;8210&nbsp;&Aring;).</li>
+<li><b>Continuum fitted once, at v&nbsp;=&nbsp;0</b> (<code>chi2_single_stellar_template</code>), then reused at every trial velocity. For a star at
+&minus;400&nbsp;km/s the continuum is fitted with all lines misaligned.</li>
+<li><b>Velocity quantized to the 10&nbsp;km/s grid</b>, and templates are compared at their grid minima, not their true minima.</li>
+<li><b>Templates are re-read from disk for every star</b> (up to 198 files per star).</li>
+<li><b>Bug:</b> <code>final_file = ''</code> is reset inside the template loop; if the last template has min chi2 &le; 0.1, the QA plot is made with an empty file name.</li>
+</ol>
+
+<h3>Test on 10 bright del1A stars (S/N 63&ndash;210)</h3>
+<p>Each change added in turn; script <code>velocity_review_figs/b11_tmpl_test.py</code>. The "current" version reproduces the stored chi2, template and velocity exactly.</p>
+<table>
+<tr><th>Version</th><th class="num">chi2 vs current</th><th class="num">rms (chi2_v &minus; final v)</th><th>Template changes</th></tr>
+<tr><td>Current</td><td class="num">&mdash;</td><td class="num">11.6 km/s</td><td>&mdash;</td></tr>
+<tr><td>+ LSF fix</td><td class="num">&minus;1%</td><td class="num">11.6</td><td>1 of 10 (targ861: log g 5 &rarr; 3)</td></tr>
+<tr><td>+ telluric model</td><td class="num">&minus;12%</td><td class="num">11.6</td><td>none further</td></tr>
+<tr><td>+ continuum at coarse minimum, fine scan, parabolic minimum</td><td class="num">&minus;19%</td><td class="num">8.5</td><td>1 more (targ9968_mem, a Del1 member at [Fe/H]&nbsp;=&nbsp;&minus;2: T5500 log g 3 &rarr; T5000 log g 1)</td></tr>
+</table>
+<p>The LSF fix does not explain the log&nbsp;g&nbsp;=&nbsp;5 preference. Offsets of 10&ndash;15&nbsp;km/s remain for some stars at S/N&nbsp;~&nbsp;80&ndash;200 even with
+all changes. By contrast the same scan done on single spec1d exposures with the emcee model (B10 tests) lands within ~2&nbsp;km/s of the final
+velocity for most stars, which points at the coadd or the chi2 windows rather than the templates.</p>
+
+<h3>Proposal</h3>
+<ol type="a">
+<li><b>Fix the LSF smoothing</b> by resampling each template onto a linear 0.02&nbsp;&Aring; grid when it is read (one helper in
+<code>dmost_utils</code>, used by <code>dmost_chi2_template</code>, <code>dmost_emcee</code> and <code>dmost_coadd_emcee</code>). Then the existing
+<code>fit_lsf/0.02</code> is exact at every wavelength and the templates share the telluric grid. No change to the template files or the notebook.
+A correctness fix; small effect.</li>
+<li><b>Multiply the template by the telluric model</b> (the mask's telluric fit, as emcee does), so template selection and the velocity fit use the same model.</li>
+<li><b>Refit the continuum at the coarse minimum, then a fine scan (&plusmn;15&nbsp;km/s, 2.5&nbsp;km/s steps) with a parabolic minimum</b>, per template.
+Better chi2_v and fairer template ranking; about 20% more time in this step.</li>
+<li><b>Cache the templates</b> once per mask (speed only).</li>
+<li><b>Fix the <code>final_file</code> bug.</b></li>
+<li><b>Open questions, not code changes now</b> (follow-up F4): why chi2_v on the coadd stays &plusmn;10&nbsp;km/s off at high S/N (coadd vs spec1d comparison in
+the sandbox), and why log&nbsp;g&nbsp;=&nbsp;5 dominates (template grid coverage, or the gravity-sensitive lines in the chi2 windows).</li>
+</ol>
+<div class="decision"><b>Decision (2026-12-08):</b> (a)&ndash;(e) approved and implemented on branch <code>velocity-review</code>:
+<code>dmost_utils.read_template_linear()</code> resamples to 0.02&nbsp;&Aring; and caches (used by <code>dmost_chi2_template</code>, <code>dmost_emcee</code>,
+<code>dmost_coadd_emcee</code>); the template step multiplies by the first exposure's smoothed telluric fit; each template gets a continuum refit at
+its coarse minimum, a &plusmn;15&nbsp;km/s fine scan and a parabolic minimum; the best template is chosen once after the loop. Checked on del1A
+(three stars, chi2_v moves 2.5&ndash;4.5&nbsp;km/s toward the final velocity). (f) explored below.</div>
+
+<h2 id="B13">B13 &middot; Coadds are flexure-corrected twice (from B12f) <span class="status accepted">approved</span></h2>
+<p><b>Cause.</b> <code>write_spec1d_flexure</code> (<code>dmost_flexure.py</code>) applies dmost's per-slit flexure fit (<code>fit_slope</code>, <code>fit_b</code>) to
+<code>OPT_WAVE</code>, writes <code>Science_flex/</code>, and runs collate1d on those files, so the <code>collate1d_flex</code> coadds are already corrected.
+<code>dmost_utils.load_coadd_collate1d</code> then applies the median correction again (<code>flexure=1</code> by default, commented "AVERAGE FLEXURE &ndash;
+USE WITH CAUTION"). Callers: <code>dmost_chi2_template</code>, <code>dmost_coadd_emcee</code>, <code>dmost_chip_gap</code> (with <code>chip_gap=0</code>) and <code>dmost_EW</code>.</p>
+<p><b>Evidence.</b></p>
+<ul>
+<li>Per-window velocities on the del1A coadds (scripts <code>b12f_windows.py</code>, <code>b12f_flex.py</code>): the coadd offset is the same in every chi2 window
+(e.g. &minus;12, +12, +15&nbsp;km/s for three stars), while a single spec1d exposure fitted the same way lands near the final velocity in every window.</li>
+<li>The coadd offset tracks the dmost flexure shift with correlation &minus;0.98 (10 del1A stars); without the second correction the rms offset drops from 10.4 to 4.8&nbsp;km/s.</li>
+<li>Rerunning the new template step without the second correction (<code>b12f_logg.py</code>, 26 stars): chi2_v &minus; final v goes from rms 9.9 to 4.7&nbsp;km/s on
+del1A and from &minus;2 to &minus;10 down to &minus;0.2 to &minus;3&nbsp;km/s on 6624e. <b>No template changed</b>; chi2 changes by &lt;&nbsp;2%.</li>
+<li>Size across all stage2 masks (36,881 stars): the extra shift at 8500&nbsp;&Aring; has median |shift| 3.4&nbsp;km/s, 84th percentile 9.7, 95th 18.1; 15% exceed 10&nbsp;km/s.</li>
+<li><b>Coadd velocities are not biased</b>: coadd_v &minus; exposure velocity has slope &minus;0.01 against the extra shift (29,142 stars), because the coadd w absorbs it
+(coadd w vs extra shift: slope &minus;0.73, correlation &minus;0.63). The cost is part of w's &plusmn;60 range, which may explain some coadd fits pinned at the w edge (B9).</li>
+<li>Remaining after the fix: del1A coadds still sit +2 to +8&nbsp;km/s (mean +4.6) from the final velocity, 6624e &minus;1.3. Not explained yet; the final velocities come from the
+spec1d fits, so this does not affect them directly.</li>
+</ul>
+<p><b>On the log&nbsp;g&nbsp;=&nbsp;5 preference:</b> the fix changes no template. In the tests, NGC&nbsp;6624 giants get log&nbsp;g&nbsp;=&nbsp;1 and the bright del1A alignment and halo
+targets get log&nbsp;g&nbsp;=&nbsp;5, so the 57% may largely be real foreground dwarfs. To confirm, compare template gravity with membership (<code>tmpl_logg</code> is not
+carried into <code>dmost_alldata</code>, which has <code>tmpl_teff</code> and <code>tmpl_feh</code> only).</p>
+<p><b>On the chi2 windows:</b> keep them. Every window gives the same velocity once the coadd shift is removed, and with the telluric model in place the bands
+that are left out carry mostly telluric rather than stellar information.</p>
+<h3>Proposal</h3>
+<ol>
+<li>Change the default to <code>flexure=0</code> in <code>load_coadd_collate1d</code> (all callers read <code>collate1d_flex</code>), with a comment explaining why.</li>
+<li>This also changes the coadd wavelengths seen by <code>dmost_EW</code> (CaT EW work) and <code>dmost_chip_gap</code>. Rerun and compare EWs in the sandbox before adopting it there,
+or pass <code>flexure=1</code> explicitly in <code>dmost_EW</code> until then.</li>
+<li>Follow-up: the remaining +4.6&nbsp;km/s on del1A coadds, and template gravity versus membership.</li>
+</ol>
+<div class="decision"><b>Decision (2026-12-08):</b> approved. <code>load_coadd_collate1d</code> now defaults to <code>flexure=0</code>, for all callers
+(template step, coadd emcee, chip gap and EW); no caller passes the argument explicitly. Implemented on branch <code>velocity-review</code>. The CaT EWs
+will change slightly; they are remeasured in the planned full rerun of the code once all changes are complete.</div>
+
+<h2 id="B12g">B12g &middot; Bad pixels can choose the template velocity (scl6 1011179) <span class="status accepted">approved &middot; template stage implemented</span></h2>
+<p>Flagged by hand as a poor template fit. Stored and new solvers agree: T7000, log&nbsp;g&nbsp;5.0, [Fe/H]&nbsp;&minus;2.0 at v<sub>obs</sub>&nbsp;=&nbsp;&minus;430&nbsp;km/s
+(&chi;&sup2; 6.83 old, 6.51 new). The final <code>dmost_v</code> (&minus;425.6, from the coadd) inherits it, because emcee starts at <code>chi2_v</code>.</p>
+<p>Cause: two pixels in the collate1d coadd at 6553.1 and 6553.5&nbsp;&Aring; have flux far below zero (&minus;87&sigma; and &minus;112&sigma;). At &minus;430&nbsp;km/s the
+template's H&alpha; falls on them. Only the H&alpha; window (reduced &chi;&sup2;&nbsp;28) prefers &minus;430; the CaT and 7350&ndash;8125&nbsp;&Aring; windows prefer +100.
+With the two pixels masked the new solver gives T6000, log&nbsp;g&nbsp;5.0, [Fe/H]&nbsp;&minus;0.5, v<sub>obs</sub>&nbsp;=&nbsp;+98&nbsp;km/s, &chi;&sup2;&nbsp;2.21; a further 5&sigma; clip
+against that model (56 pixels, mostly sky residuals) gives +98.8&nbsp;km/s, &chi;&sup2;&nbsp;1.72. Heliocentric &asymp;&nbsp;+106&nbsp;km/s, near Sculptor's systemic velocity.
+Figure: <code>velocity_review_figs/tmpl_scl6_1011179.png</code>; scripts <code>tmpl_star*.py</code>.</p>
+<h3>Scan of all masks (697 masks, 49,982 slits; <code>tmpl_scan.py</code>, <code>tscan_eval.py</code>)</h3>
+<ul>
+<li><b>Negative pixels.</b> 13.8% of coadds have &ge;1 pixel below &minus;5&sigma; in the &chi;&sup2; windows, mostly in the H&alpha; window at the blue edge. For 412 slits the
+best velocity of the stored template moves by &gt;&nbsp;20&nbsp;km/s when they are masked; 118 carry the wrong velocity into <code>dmost_v</code>.</li>
+<li><b>Absurd pixels.</b> Bright stars, mostly on GC masks, have coadd pixels at &plusmn;10<sup>10</sup> counts (&sigma;&nbsp;&asymp;&nbsp;700), already present (to 10<sup>7</sup>) in the
+single exposure the coadd is built from. 226 slits have template &chi;&sup2;&nbsp;&gt;&nbsp;10<sup>4</sup>, 172 of them with no final velocity. The collate1d <code>mask</code> column
+marks every pixel good.</li>
+<li><b>Not a failure:</b> for 1,596 slits the CaT window prefers a different velocity from the total, usually because of H&alpha;. On GC masks the total is at the cluster
+velocity in 80&ndash;95% of these, so the CaT window is the unreliable one.</li>
+<li><b>Grid edge:</b> 196 slits have their minimum at &plusmn;800&nbsp;km/s (median S/N 6.7); only 49 have a final velocity. Not pursued.</li>
+<li><b>emcee inherits the template velocity.</b> scl6 1011179's exposure fits stayed near &minus;420 (one passed the quality cut).</li>
+</ul>
+<h3>Mask test (full new solver; <code>clip_test2.py</code>, <code>clip_eval2.py</code>)</h3>
+<p>Mask: flux &lt;&nbsp;&minus;5&sigma;, or &gt;&nbsp;10&sigma; and &gt;&nbsp;20% above a 101-pixel running median. Truth: GC systemic velocity (likely members).</p>
+<table>
+<tr><th>Set</th><th class="num">No mask</th><th class="num">Bad-pixel mask</th><th class="num">Mask + 5&sigma; model clip</th></tr>
+<tr><td>44 negative-pixel stars (GC masks + scl6)</td><td class="num">3</td><td class="num">38</td><td class="num">39</td></tr>
+<tr><td>95 bright GC stars with &chi;&sup2;&nbsp;&gt;&nbsp;100</td><td class="num">37</td><td class="num">87</td><td class="num">86</td></tr>
+<tr><td>40 well-fit GC control stars</td><td class="num">40</td><td class="num">40 (&Delta;v&nbsp;&le;&nbsp;0.2, no template changes)</td><td class="num">40 (&Delta;v&nbsp;&le;&nbsp;5.2, 4 templates change)</td></tr>
+</table>
+<p>On well-fit coadds the mask removes a median of 0, 5 and 46 pixels at S/N &lt;10, 10&ndash;100 and &gt;100. The model clip adds nothing, doubles the cost and perturbs good fits: dropped.</p>
+<div class="decision"><b>Decision (2026-12-09):</b> fix approved. Implemented in the template stage as <code>dmost_utils.bad_pixels()</code> / <code>mask_bad_pixels()</code>,
+applied in <code>run_chi2_templates</code> after the chip-gap correction. The 5&sigma; model clip is not adopted. Reference level changed from a running median to a running 90th percentile: the median falls below the continuum inside the telluric A and B bands
+and masked a median of 38 real band pixels per telluric star (79 stars); the percentile masks 0, with identical template results. Applied to both emcee fits
+(approved): scl6 1011179 now gives 107&ndash;115&nbsp;km/s in all three exposures; 7089l2 An08-A4617 passes the quality cut only with the mask. Applied to the telluric fit (approved): on 12 telluric stars (S/N 48&ndash;153) it masks 0&ndash;4 pixels and leaves h2o, o2, w and the &chi;&sup2;&nbsp;&lt;&nbsp;35 cut unchanged.
+The mask is now used in <code>run_chi2_templates</code>, <code>emcee_allslits</code>, <code>coadd_emcee_allslits</code> and <code>run_telluric_allslits</code>.</div>
+
+<h2 id="B14">B14 &middot; <code>np.float</code> breaks the telluric stage <span class="status accepted">implemented</span></h2>
+<p>Found while testing B12g: <code>dmost_telluric.parse_tfile</code> (lines 203&ndash;204) uses <code>np.float</code>, removed in NumPy 1.24. Under the installed NumPy 2.5.1
+the telluric stage raises <code>AttributeError</code>. No other removed aliases in <code>dmost/</code> or <code>scripts/</code>. Fix: <code>float(spl[3])</code>, <code>float(spl[5])</code>.
+Blocks the full rerun.</p>
+<div class="decision"><b>Decision (2026-12-09):</b> approved and fixed; <code>parse_tfile</code> checked on the telluric template grid.</div>
+
+<h2 id="S1">S1 &middot; A faster likelihood <span class="status accepted">approved</span></h2>
+<p>Benchmarked on three del1A spectra (8,192 data pixels; star and telluric models on 0.02&nbsp;&Aring; grids of ~133,000 points; script
+<code>velocity_review_figs/s1_bench.py</code>). Each likelihood call currently takes 0.95&nbsp;ms, about 57&nbsp;s of the 60,000 calls per fit.</p>
+<table>
+<tr><th>Version</th><th class="num">ms per call</th><th class="num">Speed-up</th><th class="num">Best v vs current (3 stars)</th></tr>
+<tr><td>Current (model on the 0.02&nbsp;&Aring; grid, then resampled to the data)</td><td class="num">0.95</td><td class="num">1&times;</td><td class="num">&mdash;</td></tr>
+<tr><td>Model evaluated directly at the data wavelengths</td><td class="num">0.89</td><td class="num">1.1&times;</td><td class="num">&le;&nbsp;0.04&nbsp;km/s</td></tr>
+<tr><td>Direct, smoothed models resampled to 0.05&nbsp;&Aring;</td><td class="num">0.22</td><td class="num"><b>4.3&times;</b></td><td class="num">&le;&nbsp;0.03&nbsp;km/s (&le;&nbsp;0.016 vs direct)</td></tr>
+<tr><td>Direct, 0.1&nbsp;&Aring;</td><td class="num">0.23</td><td class="num">4.1&times;</td><td class="num">up to 0.2&nbsp;km/s</td></tr>
+</table>
+<p>My original estimate (10&ndash;20&times; from direct evaluation alone) was wrong: the cost is set by the length of the model grids, not the number of
+interpolation steps. Once the template and telluric are smoothed to the instrumental resolution (&sigma;&nbsp;&asymp;&nbsp;0.4&nbsp;&Aring;), a 0.05&nbsp;&Aring; grid
+(8 points per &sigma;) carries the same information. The telluric wavelengths come from the FITS table as big-endian floats (<code>&gt;f8</code>) and
+should be converted to native float64 once.</p>
+<h3>Proposal</h3>
+<p>In <code>dmost_emcee</code> and <code>dmost_coadd_emcee</code>: after smoothing, resample the template and telluric onto a common 0.05&nbsp;&Aring; grid
+(native float64), and evaluate the model directly at the data wavelengths, T(&lambda;&minus;&delta;)&middot;P((&lambda;&minus;&delta;)e<sup>&minus;v/c</sup>)&middot;C(&lambda;)
+with &delta;&nbsp;=&nbsp;0.02&nbsp;w&nbsp;&Aring;. About 4&times; faster sampling; velocities change by &lt;&nbsp;0.03&nbsp;km/s in the tests (to be checked on more stars in the rerun).</p>
+<div class="decision"><b>Decision (2026-12-08):</b> approved and implemented on branch <code>velocity-review</code>: <code>dmost_utils.resample_model()</code>
+(0.05&nbsp;&Aring;, native float64) after smoothing, and <code>mk_single_model</code>/<code>get_poly_fit</code> evaluated at the data wavelengths, in both
+<code>dmost_emcee</code> and <code>dmost_coadd_emcee</code>. The template margin is widened by 15&nbsp;&Aring; so shifts up to &plusmn;800&nbsp;km/s stay on the grid.
+Check: full seeded 3000-step fits of two del1A stars give v within 0.06&nbsp;km/s of the stored values and pass the quality cut, in 13&ndash;14&nbsp;s
+instead of about 57&nbsp;s.</div>
+
+<h2 id="S2">S2 &middot; Adaptive stopping, with the continuum refit of B4(b) <span class="status accepted">approved (1&ndash;4)</span></h2>
+<p><b>How long the chains need to be.</b> Every fit runs 20 walkers for 3000 steps. In the stored fits the burn-in (2&tau;, floored at 75) is at the
+floor for essentially all good fits, so &tau;&nbsp;&le;&nbsp;37.5 steps; the <code>converge</code> flag (100&tau;&nbsp;&lt;&nbsp;3000) says &tau;&nbsp;&lt;&nbsp;30 for 66%.
+3000 steps is therefore 80&ndash;120&tau;, about 1,500 independent samples per fit; emcee's guideline is about 50&tau;.</p>
+<p><b>Test</b> (12 del1A stars, exposure 1, S/N 2.7&ndash;239; S1 likelihood; seeded; script <code>velocity_review_figs/s2_test.py</code>):
+<i>fixed</i> = current 3000 steps; <i>adaptive</i> = 300-step pre-run, continuum refit at the median (v,&nbsp;w) of its second half (B4b), walkers
+continue from where they ended, then 250-step chunks until N&nbsp;&ge;&nbsp;50&tau; and &tau; changes by &lt;&nbsp;5% (minimum 1000, maximum 5000).</p>
+<table>
+<tr><th>S/N</th><th class="num">&tau; (fixed)</th><th class="num">Adaptive steps</th><th class="num">Time fixed / adaptive</th><th class="num">&Delta;v (adaptive &minus; fixed)</th><th class="num">v error fixed / adaptive</th></tr>
+<tr><td>2.7</td><td class="num">30.8</td><td class="num">300+1500</td><td class="num">14.6 / 8.8 s</td><td class="num">+0.02 (0.01&sigma;)</td><td class="num">2.45 / 2.48</td></tr>
+<tr><td>5.7</td><td class="num">29.7</td><td class="num">300+1500</td><td class="num">14.7 / 8.7</td><td class="num">&minus;0.01 (0.00&sigma;)</td><td class="num">5.47 / 5.51</td></tr>
+<tr><td>8.8</td><td class="num">28.2</td><td class="num">300+1750</td><td class="num">14.7 / 10.1</td><td class="num">+0.02 (0.02&sigma;)</td><td class="num">1.12 / 1.12</td></tr>
+<tr><td>11.8</td><td class="num">29.7</td><td class="num">300+1500</td><td class="num">14.3 / 8.7</td><td class="num">&minus;0.03 (0.02&sigma;)</td><td class="num">1.46 / 1.50</td></tr>
+<tr><td>14.7</td><td class="num">29.4</td><td class="num">300+1500</td><td class="num">10.5 / 6.4</td><td class="num">&minus;0.01 (0.01&sigma;)</td><td class="num">0.82 / 0.81</td></tr>
+<tr><td>16.9</td><td class="num">28.6</td><td class="num">300+1500</td><td class="num">12.7 / 7.7</td><td class="num">&minus;0.02 (0.03&sigma;)</td><td class="num">0.61 / 0.60</td></tr>
+<tr><td>21.7</td><td class="num">27.2</td><td class="num">300+1750</td><td class="num">14.6 / 10.0</td><td class="num">&minus;0.02 (0.04&sigma;)</td><td class="num">0.39 / 0.39</td></tr>
+<tr><td>23.5</td><td class="num">27.7</td><td class="num">300+1750</td><td class="num">14.6 / 9.9</td><td class="num">&minus;0.02 (0.02&sigma;)</td><td class="num">0.83 / 0.84</td></tr>
+<tr><td>30.0</td><td class="num">33.4</td><td class="num">300+1250</td><td class="num">14.5 / 7.6</td><td class="num">&minus;0.00 (0.01&sigma;)</td><td class="num">0.29 / 0.28</td></tr>
+<tr><td>35.8</td><td class="num">29.4</td><td class="num">300+1750</td><td class="num">14.7 / 10.0</td><td class="num">&minus;0.01 (0.06&sigma;)</td><td class="num">0.26 / 0.26</td></tr>
+<tr><td>46.5</td><td class="num">28.0</td><td class="num">300+1750</td><td class="num">10.1 / 6.9</td><td class="num">+0.00 (0.02&sigma;)</td><td class="num">0.24 / 0.24</td></tr>
+<tr><td>239</td><td class="num">23.0</td><td class="num">300+1250</td><td class="num">16.3 / 8.5</td><td class="num">&minus;0.00 (0.04&sigma;)</td><td class="num">0.03 / 0.03</td></tr>
+</table>
+<p>&tau; is 23&ndash;33 steps at every S/N. The adaptive run stops after 1,550&ndash;2,050 steps and saves 30&ndash;48% of the time; velocities agree to
+&le;&nbsp;0.06&sigma; and the errors are unchanged. The B4(b) continuum refit is included in these numbers and, as in B4, moves v by only a few
+percent of its error. All 24 fits pass the quality cut.</p>
+<h3>Proposal</h3>
+<ol>
+<li>In <code>run_emcee_single</code> of both modules: 300-step pre-run (not stored), continuum refit at the median (v,&nbsp;w) of its second half (B4b),
+then the stored chain continues from the pre-run's final walker positions in 250-step chunks until N&nbsp;&ge;&nbsp;50&tau; with &tau; stable to 5%,
+minimum 1000 steps.</li>
+<li>Maximum 3000 steps, the current length, so no fit costs more than now (failing fits would otherwise run to the maximum).</li>
+<li>Burn-in stays 2&tau;, but with a floor of 50 instead of 75, since the pre-run already removes the start-up transient. <code>emcee_converge</code>
+records whether the stopping criterion was met (rather than 100&tau;&nbsp;&lt;&nbsp;N, which a 50&tau; stop never satisfies), and <code>emcee_nsamp</code> the
+steps used.</li>
+<li>Not proposed: evaluating the 2-D posterior on a grid instead of sampling. Possibly faster, but the quality cuts are defined on the chains.</li>
+</ol>
+<p>With S1, a fit now takes about 9&nbsp;s instead of about 57&nbsp;s at the start of the review.</p>
+<div class="decision"><b>Decision (2026-12-09):</b> points 1&ndash;4 approved and implemented on branch <code>velocity-review</code>, in both modules,
+with the constants and helpers in <code>dmost_utils</code> (<code>EMCEE_PRERUN</code>, <code>run_emcee_chunks</code>, <code>emcee_burnin</code>,
+<code>emcee_converged</code>). <code>run_emcee_single</code> now also returns the continuum it used, so the best-fit model matches the chain. The old
+<code>run_sampler</code> functions are left unchanged because <code>dmost_cat_model</code>, <code>dmost_cat_fit</code> and <code>dmost_vdisp</code> call them.
+End-to-end check (<code>velocity_review_figs/s2_check.py</code>, chains written to a scratch directory): two exposure fits and one coadd fit converge in
+1,500&ndash;1,750 steps (9&ndash;11&nbsp;s), agree with the stored velocities within 0.04&sigma;, and reading the chains back gives identical results.
+Point 5 (posterior on a grid) is kept for later.</div>
+
+<h2 id="S3">S3 &middot; Run the coadd fit only when its velocity can be used <span class="status accepted">implemented (A + provisional B)</span></h2>
+<p>Every slit with 1.5&nbsp;&lt;&nbsp;collate1d S/N&nbsp;&lt;&nbsp;30 gets a coadd MCMC: 39,369 coadd fits in the stage2 files, 20% of all fits. Only 9,075 of them (23%)
+end up as the star's velocity. <code>coadd_threshold()</code> exists to skip the others, but its call is commented out
+(<code>dmost_coadd_emcee.py</code>, <code>run_coadd_emcee</code>).</p>
+<p><b>Restoring it as written would lose velocities.</b> Its rule does not match the one <code>combine_exp</code> uses to choose the coadd:</p>
+<table>
+<tr><th></th><th><code>coadd_threshold</code> (commented out)</th><th><code>combine_multiple_exp</code> (uses the coadd)</th></tr>
+<tr><td>Good exposure</td><td><code>emcee_good</code> and error &lt;&nbsp;10&nbsp;km/s</td><td><code>emcee_good</code></td></tr>
+<tr><td>Coadd if the good fraction is</td><td>&lt;&nbsp;0.5</td><td>&le;&nbsp;0.5</td></tr>
+<tr><td>Also coadd if</td><td>&mdash;</td><td>the combined exposure error (with the 1.4 multiplier and 1.1&nbsp;km/s floor) &gt;&nbsp;10&nbsp;km/s</td></tr>
+</table>
+<p>With the old rule, 27,913 coadd fits would be skipped, but 1,804 of those are currently used as the final velocity. A rule that exactly
+mirrors <code>combine_multiple_exp</code> skips 26,343 (67%) and <b>none</b> that are used.</p>
+<h3>Proposal</h3>
+<ol>
+<li>A new <code>dmost_combine_exp.coadd_needed(obj, nexp, sys_mult, sys_flr)</code>: true if <code>combine_multiple_exp</code> would use a good coadd
+for this star. <code>combine_multiple_exp</code> uses it for its own decision, so the two cannot drift apart.</li>
+<li><code>run_coadd_emcee</code> calls it (the exposure fits run first) and skips the coadd MCMC when it is false. Skipped slits keep the default
+<code>coadd_*</code> values (&minus;999) and get <code>coadd_good = 0</code>. Remove the old <code>coadd_threshold()</code>.</li>
+<li>Saves about 13% of all MCMC time. Lost: coadd velocities for stars that already have good exposures. These appear only as diagnostics
+(<code>mask_coadd_v</code> in <code>dmost_alldata</code>, and the coadd w of B9/B13).</li>
+</ol>
+<h3>Revisited 2026-12-09: when is the coadd velocity better? (<code>s3_collect.py</code>, <code>s3_ref.py</code>, <code>s3_eval.py</code>)</h3>
+<p>The user asked for a threshold that does not depend on <code>sys_mult</code>/<code>sys_flr</code>, based on the random error and the number of exposures. Test:
+58,312 star slits from the stage2 files; 8,086 have an independent reference from a repeat on another mask (matched within 1&Prime;; the reference
+has &ge;&nbsp;2 good exposures and random error &lt;&nbsp;3&nbsp;km/s). Both velocities are scored against it with z&nbsp;=&nbsp;&Delta;v&nbsp;/&nbsp;&radic;(e&sup2;&nbsp;+&nbsp;e<sub>ref</sub>&sup2;&nbsp;+&nbsp;1.5&sup2;):
+catastrophic fraction |z|&nbsp;&gt;&nbsp;5, and robust width.</p>
+<table>
+<tr><th>Exposure random error</th><th class="num">n</th><th class="num">Exposures: &gt;5&sigma; / width</th><th class="num">Coadd: &gt;5&sigma; / width</th><th class="num">median e<sub>C</sub>/e<sub>E</sub></th></tr>
+<tr><td>0&ndash;1 km/s</td><td class="num">1241</td><td class="num">4.1% / 1.23</td><td class="num">3.9% / 1.22</td><td class="num">1.07</td></tr>
+<tr><td>1&ndash;2</td><td class="num">2109</td><td class="num">5.6% / 1.52</td><td class="num">5.6% / 1.55</td><td class="num">1.06</td></tr>
+<tr><td>2&ndash;3</td><td class="num">987</td><td class="num">4.8% / 1.46</td><td class="num">4.6% / 1.46</td><td class="num">1.04</td></tr>
+<tr><td>3&ndash;5</td><td class="num">518</td><td class="num">7.5% / 1.57</td><td class="num">7.7% / 1.65</td><td class="num">1.00</td></tr>
+<tr><td>5&ndash;7</td><td class="num">153</td><td class="num">5.9% / 1.58</td><td class="num">5.2% / 1.37</td><td class="num">0.87</td></tr>
+<tr><td>7&ndash;10</td><td class="num">66</td><td class="num">3.0% / 1.44</td><td class="num">6.1% / 1.65</td><td class="num">0.73</td></tr>
+<tr><td>10&ndash;15</td><td class="num">14</td><td class="num">7.1% / 1.41</td><td class="num">14.3% / 1.45</td><td class="num">0.60</td></tr>
+</table>
+<ul>
+<li>By number of good exposures (1, 2, 3, 4, 5+), by good fraction (down to &lt;&nbsp;1/3: exposures 12.2%, coadd 15.9% catastrophic), by per-exposure S/N
+(down to &lt;&nbsp;2) and for &ge;&nbsp;4 exposures at S/N&nbsp;&lt;&nbsp;5: the coadd is never more accurate than the combined good exposures.</li>
+<li>At random error &ge;&nbsp;7&nbsp;km/s (91 stars) the coadd has a smaller formal error and a slightly smaller median |&Delta;v| (7.4 vs 8.4&nbsp;km/s, closer in 57%), but
+twice the catastrophic rate. Too few stars to set a threshold.</li>
+<li>The ~5% catastrophic floor at small errors is common to both (binaries, cross-match errors).</li>
+<li>The coadd's value is for stars with <b>no</b> good exposure: 3,825 of them have a good coadd (17% catastrophic against references, but otherwise no velocity).</li>
+<li>Today 5,233 stars use the coadd although they have &ge;&nbsp;1 good exposure.</li>
+</ul>
+<p>Options under discussion: (A) use and run the coadd only when no exposure is good (7,272 of 39,337 coadd fits needed, skip 82%; also run it for the 409
+stars with no good exposure above S/N&nbsp;30, which get no coadd today). (B) as (A), plus a random-error threshold &mdash; not supported by the data so far.</p>
+<div class="decision"><b>Decision (2026-12-09):</b> option A approved, plus a <b>provisional</b> option B at 15&nbsp;km/s, flagged for review and probable
+removal after test runs of the pipeline. Implemented on <code>velocity-review</code>: <code>dmost_utils.coadd_needed(obj)</code> (true if no exposure is good,
+or the good exposures' combined random error &gt;&nbsp;<code>COADD_EXP_ERR_MAX</code>&nbsp;=&nbsp;15, marked PROVISIONAL) is used by both
+<code>run_coadd_emcee</code> (which fit to run; the S/N&nbsp;&lt;&nbsp;30 limit is dropped; skipped slits get <code>coadd_good = 0</code> and &minus;999) and
+<code>combine_multiple_exp</code> (which velocity to use). Random errors only, so no dependence on <code>sys_mult</code>/<code>sys_flr</code>.
+<code>coadd_threshold()</code> removed. The log line of the coadd stage reports how many coadds the provisional rule adds.
+Replay on the stage2 fits (58,312 star slits): coadd fits 39,337 &rarr; 8,509 (&minus;78%), 244 of them from the provisional rule; coadd used for 4,001
+stars instead of 9,058; 5,057 switch to their exposure velocity; no star loses its velocity. To find stars where the provisional rule chose the
+coadd: <code>coadd_flag == 1</code> and &ge;&nbsp;1 good exposure.</div>
+
+<h2 id="S4">S4 &middot; Parallelize across slits <span class="status accepted">implemented</span></h2>
+<p>Slits are independent; a process pool over slits scales with cores better than parallelizing inside emcee.</p>
+<p><b>Constraint.</b> Each slit has its own chain file (<code>maskname_objid[_SERENDIPn].h5</code>; unique on all 699 masks), but the exposures of one slit share it
+(found in the B12g tests: parallel writes fail on the HDF5 lock). So the slits of one exposure, and the coadds, run in parallel; exposures stay sequential.</p>
+<div class="decision"><b>Decision (2026-12-09):</b> implemented on <code>velocity-review</code>.
+<ul>
+<li><code>dmost_utils.map_slits(func, jobs, ncpu)</code>: yields results in job order; <code>ncpu&nbsp;&le;&nbsp;1</code> runs in-process, otherwise a <code>spawn</code> process pool.</li>
+<li><code>dmost_emcee.fit_exposure_slit(job)</code> and <code>dmost_coadd_emcee.fit_coadd_slit(job)</code>: the former loop bodies, on a one-row copy of the slit table;
+they return the updated row and what the QA plots need. The main process reads the spec1d data, writes each row back and draws the QA pages in slit order
+(<code>mk_emcee_plots</code>, new <code>mk_coadd_plots</code>), so the PDFs do not depend on <code>ncpu</code>.</li>
+<li><code>ncpu</code> passes through <code>run_emcee</code>, <code>run_coadd_emcee</code> and <code>run_dmost</code> (default 1); command line <code>run_dmost.py --ncpu=N mask ...</code>.</li>
+</ul>
+Test (<code>velocity_review_figs/s4_test.py</code>; scl6, first 30 slits, exposure 1, plus 2 coadds; scratch directories): every column identical between
+<code>ncpu=1</code> and <code>ncpu=10</code>, QA PDFs identical in size and page count. Exposure stage 299&nbsp;s &rarr; 44&nbsp;s (6.8&times;). QA plotting stays in the main
+process and becomes the serial part (S5).</div>
+
+<h2 id="T1">T1 &middot; Faster telluric fit <span class="status accepted">implemented</span></h2>
+<p>In the 5-mask sandbox run the telluric stage took 1,600&ndash;1,800&nbsp;s per 3&ndash;4-exposure mask, the largest stage. Profile of one star (11.7&nbsp;s, 320 templates
+&times; 40 shifts; <code>velocity_review_figs/tell_prof.py</code>): <code>np.interp</code> onto all 8,192 data pixels 50%; re-reading the 320 template FITS files
+(and byte-swapping) for every star 25%; the rest 25%.</p>
+<div class="decision"><b>Implemented (2026-12-09, user asked to improve the telluric code):</b>
+<ul>
+<li><code>get_telluric_model(file, cache=True)</code>: the coarse grid is read once per process (one shared wavelength array, ~460&nbsp;MB float64).</li>
+<li><code>telluric_marginalize_w</code>: the 40 shifted models are evaluated only at the &chi;&sup2;-band pixels, and the continuum once; the &chi;&sup2; is the same sum.</li>
+<li><code>fit_telluric_slit(job)</code>: the per-star fit as a worker; <code>run_telluric_allslits</code> runs it through <code>map_slits</code> and stores and plots in slit
+order (as S4). <code>ncpu</code> passes through <code>run_telluric_mask</code> and <code>run_dmost</code>.</li>
+</ul>
+Test (<code>velocity_review_figs/t1_test.py</code>; del1A exposure 1, 29 telluric stars): all six <code>telluric_*</code> columns <b>bit-identical</b> to the previous code;
+9.6&nbsp;s/star &rarr; 2.6&nbsp;s/star on one CPU (3.7&times;), 0.68&nbsp;s/star with <code>ncpu=6</code> (14&times;).</div>
+
+<h2 id="T2">T2 &middot; The telluric edge-case flag is overwritten <span class="status accepted">implemented</span></h2>
+<p>In <code>run_telluric_allslits</code>, when the fitted H<sub>2</sub>O is outside 1&ndash;130, <code>telluric_chi2</code> is set to 999 so the star is excluded from the mask
+solution (<code>final_telluric_values</code> requires &chi;&sup2;&nbsp;&lt;&nbsp;35). Six lines later it is overwritten with the fitted &chi;&sup2;, so the flag never takes effect.
+Kept unchanged in T1. Fix: set the fitted values first, then apply the flag.</p>
+<div class="decision"><b>Implemented (2026-12-09, user approved):</b> the flag is applied after the fitted values are stored. In production, 990 slit fits on 171 of 695 masks
+(879 with H<sub>2</sub>O&nbsp;&gt;&nbsp;130, 111 with H<sub>2</sub>O&nbsp;&lt;&nbsp;1) had &chi;&sup2;&nbsp;&lt;&nbsp;35 and so entered the mask telluric solution although they should have been excluded.</div>
+
+<h2 id="B15">B15 &middot; Velocities from spectra with no usable stellar lines <span class="status accepted">closed, no change</span></h2>
+<p>Found in the 5-mask sandbox run: 7089l2 Stet-M2-S1426 (S/N 49.6) goes from &minus;10.1&nbsp;&plusmn;&nbsp;2.4 (production) to +213.8&nbsp;&plusmn;&nbsp;17.6&nbsp;km/s.
+Production template 8000&nbsp;K, [Fe/H]&nbsp;&minus;0.5 at v<sub>obs</sub>&nbsp;=&nbsp;&minus;40; new solver 8000&nbsp;K, [Fe/H]&nbsp;&minus;3.0 at +185 (reduced &chi;&sup2; 1.94 vs 1.90).</p>
+<img src="velocity_review_figs/b15_Stet-M2-S1426.png" style="max-width:100%">
+<p>After the vignetting cut the spectrum covers only 6576&ndash;8455&nbsp;&Aring;: no Ca triplet, and the H&alpha; core lies just off the blue end. The star is hot and shows no
+O&nbsp;I&nbsp;7774 and no clear Paschen lines. The production template predicts O&nbsp;I absorption that is absent (+4&sigma; residuals). The new template fits the H&alpha;
+red wing and the O&nbsp;I region better (&Delta;&chi;&sup2; &minus;68 and &minus;84). Neither velocity is well constrained, and the production &plusmn;2.4&nbsp;km/s is likely too small.
+Option under discussion: give no velocity, or flag it, when the coverage excludes both the Ca triplet and the H&alpha; core.</p>
+<div class="decision"><b>Decision (2026-12-09):</b> no change; accepted as a known failure mode. The user identifies the steep rise at the blue end (6576&ndash;6600&nbsp;&Aring;) as uncorrected vignetting, not the H&alpha; red wing, so the &Delta;&chi;&sup2; there favours neither template for a stellar reason. The spectrum has no usable stellar lines, and neither velocity is meaningful.</div>
+
+<h2 id="S3b">S3b &middot; Clear all coadd fit columns for skipped slits <span class="status accepted">implemented</span></h2>
+<p>With S3 the coadd stage skips most slits, but it reset only <code>coadd_good</code> (to 0), <code>coadd_v</code> and <code>coadd_v_err</code>; the other coadd columns kept values
+from an earlier run (in the a17p90 sandbox run, 22 of 37 skipped slits had a stale <code>coadd_f_acc</code>). No effect on velocities.</p>
+<div class="decision"><b>Implemented (2026-12-09, user approved):</b> <code>COADD_FIT_COLUMNS</code> in <code>dmost_coadd_emcee.py</code> lists all 14 columns a coadd fit writes; for skipped
+slits they are reset to &minus;999, the fill value of <code>dmost_create_maskfile</code>, so a skipped slit looks like one never fitted. <code>coadd_flag</code> is set later by
+<code>combine_exp</code> and is left alone. <code>coadd_good</code> of a skipped slit is now &minus;999 rather than 0; the code only tests <code>coadd_good == 1</code>.
+Checked: every column a fit writes is in the list and in the maskfile; a17p90 replay leaves 0 stale values.</div>
+
+<h2 id="S5">S5 &middot; Make QA plots optional <span class="status accepted">closed, no change</span></h2>
+<p>Three PDF pages per slit per exposure, including a <code>corner</code> plot.</p>
+<div class="decision"><b>Decision (2026-12-09):</b> closed with no change. The user wants the QA plots always made. They stay in the main process and remain the serial part of the emcee and telluric stages.</div>
+
+</body>
+</html>

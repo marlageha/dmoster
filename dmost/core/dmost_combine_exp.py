@@ -29,7 +29,11 @@ def set_short_var_flag(slits,mask,sys_mult,sys_exp_flr):
         
 
             v_mean = np.average(obj['emcee_v'][m],weights=ivar[m])
-            chi2   = np.sum((obj['emcee_v'][m] - v_mean)**2/err[m]**2)
+            # INCLUDE THE EXPOSURE FLOOR, CONSISTENT WITH THE WEIGHTS ABOVE
+            # (2026-12-08, velocity review B6: WAS err**2 WITHOUT THE FLOOR,
+            # FLAGGING 17% OF STARS WITH PER-EXPOSURE ERRORS < 0.3 km/s).
+            # TODO: RECALIBRATE sys_exp_flr (0.3 km/s, PAPER I) AFTER THE RERUN.
+            chi2   = np.sum((obj['emcee_v'][m] - v_mean)**2/err2[m])
             pv     = 1 - stats.chi2.cdf(chi2, np.sum(m)-1)
 
             if (pv == 0) | (pv < 1e-14):
@@ -80,17 +84,25 @@ def combine_multiple_exp(obj, mask, nexp, sys_mult, sys_flr):
         return v,verr,verr_rand,ncomb
 
     
-    # CRITERIA TO USE SINGLE EXPOSURE VELOCITY VERSUS COADD
-    use_coadd = 0
+    # CHOICE OF EXPOSURES VERSUS COADD (velocity review S3, 2026-12-09):
+    # THE COADD IS USED ONLY WHEN dmost_utils.coadd_needed() SAYS SO: NO GOOD
+    # EXPOSURE, OR (PROVISIONAL) COMBINED RANDOM ERROR > COADD_EXP_ERR_MAX.
+    # REPLACES 'good fraction <= 0.5' AND 'combined error incl. sys > 10 km/s',
+    # WHICH USED THE COADD FOR 5,233 STARS WITH GOOD EXPOSURES WITHOUT GAIN.
     good_exp  = np.sum(obj['emcee_good'] == 1)
-    nhalf     = 1.0* good_exp / nexp
+    # (S3c, 2026-12-09): ALSO WHEN SOME EXPOSURES WERE REJECTED AT S/N >= 5 AND
+    # THE COADD AGREES WITH THE GOOD EXPOSURES; SEE dmost_utils.use_coadd()
+    use_coadd = dmost_utils.use_coadd(obj)
 
-    # USE COADD IF LESS THAN HALF OF SINGLE EXPOSURES ARE GOOD
-    if (obj['coadd_good'] == 1) & (nhalf <= 0.5):
-        use_coadd = 1
+    if use_coadd:
+        v          = obj['coadd_v']
+        verr_rand  = (obj['coadd_v_err84']-obj['coadd_v_err16'])/2.
+        verr       = np.sqrt((sys_mult*verr_rand)**2 + sys_flr**2)  # RANDOM + SYSTEMATIC COADD
+        ncomb      = nexp + 100.
 
-     
-    if (use_coadd == 0) & (np.sum(obj['emcee_good'] == 1) > 1):
+    # A SINGLE GOOD EXPOSURE IS ENOUGH (velocity review B1). v_nexp RECORDS
+    # HOW MANY EXPOSURES WERE COMBINED, FOR DOWNSTREAM FILTERING.
+    elif good_exp >= 1:
         
         vt,et = [], []
         for j in np.arange(0,nexp,1):
@@ -105,27 +117,6 @@ def combine_multiple_exp(obj, mask, nexp, sys_mult, sys_flr):
         v         = np.average(vt,weights = 1./et)
         verr_rand = np.sqrt(1./np.sum(1./et))        
         verr      = np.sqrt((sys_mult * verr_rand)**2 + sys_flr**2)   # RANDOM + SYSTEMATIC
-
-
-        # USE COADD IF SINGLE COMBINED ERROR IS > 10 kms
-        if (obj['coadd_good'] ==  1):
-            cerr_rand = (obj['coadd_v_err84']-obj['coadd_v_err16'])/2.
-            cerr      = np.sqrt((sys_mult*cerr_rand)**2 + sys_flr**2)  # RANDOM + SYSTEMATIC COADD
-
-            if (verr > 10):
-                v         = obj['coadd_v']
-                verr      = cerr
-                verr_rand = cerr_rand
-                ncomb     = nexp + 100.
-
-
-    # IF NONE, THEN USE COADD 
-    else:
-        if (obj['coadd_good'] ==  1):
-            v          = obj['coadd_v']
-            verr_rand  = (obj['coadd_v_err84']-obj['coadd_v_err16'])/2.  
-            verr       = np.sqrt((sys_mult*verr_rand)**2 + sys_flr**2)  # RANDOM + SYSTEMATIC COADD
-            ncomb      = nexp + 100.
 
 
     return v, verr, verr_rand, ncomb

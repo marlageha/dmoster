@@ -16,7 +16,7 @@ from dmost.core.dmost_utils import write_dmost
 from dmost.core             import dmost_combine_exp
 
 
-def run_dmost(maskname, rerun_chi2 = 0, rerun_emcee = 0, rerun_coadd = 0):
+def run_dmost(maskname, rerun_chi2 = 0, rerun_emcee = 0, rerun_coadd = 0, ncpu = 1):
     '''
     Main execution script for dmost 
 
@@ -39,7 +39,7 @@ def run_dmost(maskname, rerun_chi2 = 0, rerun_emcee = 0, rerun_coadd = 0):
     # RUN TELLURIC -- USE OLD FILES IF AVAILABLE
     tfile = glob.glob(data_dir+'/dmost/telluric_'+maskname+'*.fits')
     if ~(np.sum(mask['flag_telluric']) == nexp) | ~(np.size(tfile) == nexp):
-        slits,mask = dmost_telluric.run_telluric_mask(data_dir, slits, mask)
+        slits,mask = dmost_telluric.run_telluric_mask(data_dir, slits, mask, ncpu=ncpu)
         slits,mask = dmost_chip_gap.run_chip_gap(data_dir, slits, mask, clobber=0)
         write_dmost(slits,mask,outfile)
 
@@ -53,13 +53,13 @@ def run_dmost(maskname, rerun_chi2 = 0, rerun_emcee = 0, rerun_coadd = 0):
 
     # RUN EMCEE
     if ~(np.sum(mask['flag_emcee']) == nexp) | (rerun_emcee == 1):
-        slits, mask  = dmost_emcee.run_emcee(data_dir, slits, mask,outfile)
+        slits, mask  = dmost_emcee.run_emcee(data_dir, slits, mask,outfile,clobber=rerun_emcee,ncpu=ncpu)
         write_dmost(slits,mask,outfile)
 
     # RUN LOW SN EMCEE ON COADDED SPECTRA
-    rerun_coadd=0
+    # (velocity review B5: A 'rerun_coadd=0' HERE OVERRODE THE ARGUMENT)
     if ~(np.sum(mask['flag_coadd']) == nexp) | (rerun_coadd == 1):
-        slits, mask  = dmost_coadd_emcee.run_coadd_emcee(data_dir, slits, mask,outfile)
+        slits, mask  = dmost_coadd_emcee.run_coadd_emcee(data_dir, slits, mask,outfile,clobber=rerun_coadd,ncpu=ncpu)
         write_dmost(slits,mask,outfile)
 
     # COMBINE VELOCITIES ACROSS MULTIPLE EXPOSURES
@@ -83,9 +83,18 @@ def run_dmost(maskname, rerun_chi2 = 0, rerun_emcee = 0, rerun_coadd = 0):
 def main(*args):
 
     
-    for msk in sys.argv[1:]:
+    # OPTIONAL --ncpu=N: FIT SLITS IN N PROCESSES (velocity review S4)
+    ncpu  = 1
+    masks = []
+    for a in sys.argv[1:]:
+        if a.startswith('--ncpu='):
+            ncpu = int(a.split('=')[1])
+        else:
+            masks.append(a)
+
+    for msk in masks:
         print(msk)
-        run_dmost(msk)
+        run_dmost(msk, ncpu=ncpu)
     
     
 if __name__ == "__main__":
